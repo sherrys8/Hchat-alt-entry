@@ -17,7 +17,6 @@ import h.Hchat.hooks.items.script.agent.ModuleResourceMenuFallback;
 import h.Hchat.hooks.items.script.agent.ScriptPluginAgentLocalReverseTools;
 import h.Hchat.loader.utils.NativeLibraryLoader;
 import h.Hchat.preferences.ConfigStore;
-import h.Hchat.preferences.TermsGate;
 import h.Hchat.dexkit.DexBridgeHolder;
 import h.Hchat.event.EventBus;
 import h.Hchat.ui.UIRegistry;
@@ -164,7 +163,6 @@ public class ModuleEntry implements IXposedHookLoadPackage {
                                             ClassLoader classLoader,
                                             XC_LoadPackage.LoadPackageParam lpparam,
                                             boolean applicationReady) {
-        if (!TermsGate.INSTANCE.isAccepted(context)) return;
         if (applicationReady) {
             ScriptPluginRuntime.installAppBrandProcess(
                     context,

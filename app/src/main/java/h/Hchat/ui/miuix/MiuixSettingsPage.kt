@@ -506,7 +506,6 @@ import h.Hchat.hooks.items.voicepreview.VoicePreviewSettings
 import h.Hchat.media.AudioTransformBridge
 import h.Hchat.preferences.ConfigStore
 import h.Hchat.preferences.HchatStorage
-import h.Hchat.preferences.TermsGate
 import h.Hchat.ui.FeatureSettingsProvider
 import h.Hchat.ui.UIRegistry
 import h.Hchat.utils.KavaReflector
@@ -1212,7 +1211,6 @@ object MiuixSettingsPage {
         owner.install(page)
         owner.attach()
         val selectedTab = mutableStateOf(MainTab.PRACTICAL)
-        val termsAccepted = mutableStateOf(TermsGate.isAccepted(activity))
         val composeView = try {
             ComposeView(activity).apply {
                 id = android.R.id.content
@@ -1232,16 +1230,6 @@ object MiuixSettingsPage {
                                 context = activity,
                                 plugin = plugin,
                                 onClose = { readmeDialogPlugin.value = null }
-                            )
-                        }
-                        if (!termsAccepted.value) {
-                            ScriptPluginSettingsMiuixContent.FirstUseAgreementDialog(
-                                context = activity,
-                                onCancel = { closePage() },
-                                onAccepted = {
-                                    termsAccepted.value = true
-                                    Toast.makeText(activity, "已同意协议，重启微信后完整启用模块功能", Toast.LENGTH_LONG).show()
-                                }
                             )
                         }
                         NavDisplay(
@@ -2930,34 +2918,6 @@ internal fun MainSettingsPage(
     }
     val scrollBehavior = MiuixScrollBehavior()
     val scope = rememberCoroutineScope()
-    var gateUpdate by remember { mutableStateOf<ModuleUpdateInfo?>(null) }
-    var showGateUpdate by remember { mutableStateOf(false) }
-    val gatePrefs = remember { HchatStorage.preferences(context, MODULE_UPDATE_PREFS) }
-    LaunchedEffect(Unit) {
-        val result = withContext(Dispatchers.IO) {
-            runCatching {
-                val root = PluginMarketClient.moduleUpdate(context).getOrThrow()
-                ModuleUpdateInfo.fromJson(root, PluginMarketSettings.serviceUrl(context))
-            }
-        }
-        result.onSuccess { info ->
-            gateUpdate = info
-            val hasNewerVersion = info.versionCode > BuildConfig.VERSION_CODE
-            gatePrefs.edit().putBoolean("has_update", hasNewerVersion).apply()
-            if (hasNewerVersion && gatePrefs.getInt(MODULE_UPDATE_IGNORED_CODE, -1) != info.versionCode) {
-                showGateUpdate = true
-            }
-        }
-    }
-    gateUpdate?.takeIf { showGateUpdate && it.versionCode > BuildConfig.VERSION_CODE }?.let { update ->
-        ModuleUpdateDialog(
-            context = context,
-            activity = context as? Activity,
-            update = update,
-            prefs = gatePrefs,
-            onDismiss = { showGateUpdate = false }
-        )
-    }
     val tabs = MainTab.entries
     val pagerState = rememberPagerState(
         initialPage = selectedTab.ordinal,
@@ -4319,8 +4279,6 @@ internal fun MainNavigationBar(
         )
     }
     val selectedIndex = items.indexOfFirst { it.tab == selectedTab }.coerceAtLeast(0)
-    val updateDot = HchatStorage.preferences(context, MODULE_UPDATE_PREFS).getBoolean("has_update", false) &&
-        HchatStorage.preferences(context, MODULE_UPDATE_PREFS).getInt(MODULE_UPDATE_IGNORED_CODE, -1) != BuildConfig.VERSION_CODE
     val contentColor = MiuixTheme.colorScheme.onSurface
     Box(
         modifier = Modifier
@@ -4349,14 +4307,6 @@ internal fun MainNavigationBar(
                             colorFilter = ColorFilter.tint(contentColor),
                             modifier = Modifier.size(26.dp)
                         )
-                        if (item.tab == MainTab.SETTINGS && updateDot) {
-                            Box(
-                                Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.Red)
-                            )
-                        }
                     }
                     Text(
                         text = item.label,

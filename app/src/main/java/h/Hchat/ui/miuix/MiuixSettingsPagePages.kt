@@ -495,7 +495,6 @@ import h.Hchat.hooks.items.voicepreview.VoicePreviewFeature
 import h.Hchat.hooks.items.voicepreview.VoicePreviewSettings
 import h.Hchat.media.AudioTransformBridge
 import h.Hchat.preferences.HchatStorage
-import h.Hchat.preferences.TermsGate
 import h.Hchat.ui.FeatureSettingsProvider
 import h.Hchat.ui.UIRegistry
 import h.Hchat.utils.KavaReflector
@@ -2001,124 +2000,6 @@ internal fun ScriptPluginPathDialog(
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                     colors = ButtonDefaults.textButtonColorsPrimary()
                 )
-            }
-        }
-    )
-}
-
-@Composable
-fun FirstUseAgreementDialog(
-    context: Context,
-    onCancel: () -> Unit,
-    onAccepted: () -> Unit
-) {
-    var input by remember { mutableStateOf("") }
-    var remainingSeconds by remember { mutableStateOf(30) }
-    val acceptedText = TermsGate.AGREEMENT_TEXT
-    LaunchedEffect(Unit) {
-        while (remainingSeconds > 0) {
-            delay(1000L)
-            remainingSeconds -= 1
-        }
-    }
-    val agreement = remember {
-        """
-        Hchat 使用协议与免责声明
-
-        1. 本模块为免费模块，仅供个人学习、研究、测试、逆向分析和备份用途使用，不提供任何商业授权、售后承诺或稳定性保证。
-        2. 本模块与微信、腾讯及其关联主体无关，不代表官方立场，也不是官方客户端、官方插件或官方服务的一部分。
-        3. 禁止倒卖、付费分发、捆绑销售、二次打包收费、引流售卖、以捐赠名义收费，禁止冒充作者、官方渠道或授权代理发布。
-        4. 请勿在国内公开平台、群组、论坛、短视频平台、网盘分享页、应用市场或其它公开渠道传播、推广、引流、售卖或组织分发本模块。
-        5. 本模块可能会修改微信运行时行为，使用后可能出现功能异常、消息异常、账号风控、限制登录、数据异常、闪退、掉线、模块冲突或其它不可预期问题。
-        6. 使用者应自行确认所在地法律法规、平台协议、设备环境和账号风险；因安装、使用、传播、修改、二次分发或与其它模块共存产生的任何后果均由使用者自行承担。
-        7. 禁止将本模块用于骚扰、欺诈、刷量、营销轰炸、盗取信息、破坏服务稳定性、绕过平台风控、侵犯他人权益或其它违法违规用途。
-        8. 本模块不保证适配所有微信版本、系统版本、设备环境、热更新状态和其它模块共存环境，也不承诺持续维护、及时修复或提供任何形式的服务保障。
-        9. 如果你不同意以上任一条款，请点击取消并停止使用本模块。
-
-        如果你理解并接受以上内容，请在下方输入“$acceptedText”后继续使用。
-        """.trimIndent()
-    }
-    val screenHeight = LocalConfiguration.current.screenHeightDp.dp
-    val dialogMaxHeight = (screenHeight * 0.78f).coerceAtMost(640.dp)
-    val agreementMaxHeight = (screenHeight * 0.42f).coerceIn(220.dp, 430.dp)
-    WindowDialog(
-        show = true,
-        title = "使用协议",
-        onDismissRequest = {},
-        content = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = dialogMaxHeight)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = agreementMaxHeight)
-                        .verticalScroll(rememberScrollState())
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(MiuixTheme.colorScheme.surfaceVariant)
-                        .padding(horizontal = 14.dp, vertical = 12.dp)
-                ) {
-                    Text(
-                        text = agreement,
-                        color = MiuixTheme.colorScheme.onSurface,
-                        fontSize = 13.sp,
-                        lineHeight = 20.sp
-                    )
-                }
-                Text(
-                    text = "请输入“$acceptedText”确认",
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(top = 14.dp)
-                )
-                BasicTextField(
-                    value = input,
-                    onValueChange = { input = it },
-                    singleLine = true,
-                    textStyle = TextStyle(
-                        color = MiuixTheme.colorScheme.onSurface,
-                        fontSize = 15.sp
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 8.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(MiuixTheme.colorScheme.secondaryVariant)
-                        .padding(horizontal = 12.dp, vertical = 11.dp)
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    TextButton(
-                        text = "取消",
-                        onClick = onCancel,
-                        modifier = Modifier.weight(1f),
-                        colors = ButtonDefaults.textButtonColorsPrimary()
-                    )
-                    TextButton(
-                        text = if (remainingSeconds > 0) "继续（${remainingSeconds}s）" else "同意并继续",
-                        onClick = {
-                            if (remainingSeconds > 0) {
-                                Toast.makeText(context, "请等待 ${remainingSeconds} 秒后继续", Toast.LENGTH_SHORT).show()
-                            } else if (input.trim() == acceptedText) {
-                                if (TermsGate.accept(context)) {
-                                    onAccepted()
-                                } else {
-                                    Toast.makeText(context, "协议状态保存失败，请重试", Toast.LENGTH_SHORT).show()
-                                }
-                            } else {
-                                Toast.makeText(context, "请输入“$acceptedText”后继续", Toast.LENGTH_SHORT).show()
-                            }
-                        },
-                        modifier = Modifier.weight(1f),
-                        colors = ButtonDefaults.textButtonColorsPrimary()
-                    )
-                }
             }
         }
     )
@@ -7526,185 +7407,16 @@ internal fun StatsCard(sp: SharedPreferences) {
     }
 }
 
-internal const val MODULE_UPDATE_PREFS = "hchat_module_updates"
-internal const val MODULE_UPDATE_IGNORED_CODE = "ignored_version_code"
-
 @Composable
 internal fun AboutCard(context: Context) {
     val hostVersion = WeChatApis.version()?.current()?.displayVersion()?.takeIf { it.isNotBlank() } ?: "未知"
     val moduleVersion = BuildConfig.VERSION_NAME.takeIf { it.isNotBlank() } ?: "未知"
-    val activity = context as? Activity
-    val scope = rememberCoroutineScope()
-    var updateInfo by remember { mutableStateOf<ModuleUpdateInfo?>(null) }
-    var showUpdateDialog by remember { mutableStateOf(false) }
-    var updateError by remember { mutableStateOf("") }
-    var historyItems by remember { mutableStateOf<List<ModuleVersionHistory>>(emptyList()) }
-    var showHistoryDialog by remember { mutableStateOf(false) }
-    var historyError by remember { mutableStateOf("") }
-    val updatePrefs = remember { HchatStorage.preferences(context, MODULE_UPDATE_PREFS) }
-    val checkForUpdate: () -> Unit = {
-        updateError = "正在检查更新…"
-        scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    ModuleUpdateInfo.fromJson(
-                        PluginMarketClient.moduleUpdate(context).getOrThrow(),
-                        PluginMarketSettings.serviceUrl(context)
-                    )
-                }
-            }
-            result.onSuccess { info ->
-                updateInfo = info
-                val hasNewerVersion = info.versionCode > BuildConfig.VERSION_CODE
-                updatePrefs.edit().putBoolean("has_update", hasNewerVersion).apply()
-                if (hasNewerVersion) {
-                    updateError = ""
-                    showUpdateDialog = true
-                } else {
-                    updateError = "已是最新版本"
-                }
-            }.onFailure {
-                updateError = "检查更新失败：${it.message ?: "网络不可用"}"
-            }
-        }
-    }
-    val openHistory: () -> Unit = {
-        historyError = "正在加载历史版本…"
-        scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                PluginMarketClient.moduleVersionHistory(context).map { values ->
-                    values.map { ModuleVersionHistory.fromJson(it, PluginMarketSettings.serviceUrl(context)) }
-                }
-            }
-            result.onSuccess {
-                historyItems = it
-                historyError = if (it.isEmpty()) "暂无历史版本" else ""
-                showHistoryDialog = true
-            }.onFailure {
-                historyError = "加载失败：${it.message ?: "网络不可用"}"
-                showHistoryDialog = true
-            }
-        }
-    }
     SettingsCard {
-        InfoRow(label = "版本", value = moduleVersion, onClick = checkForUpdate)
+        InfoRow(label = "版本", value = moduleVersion)
         InsetDivider()
         InfoRow(label = "宿主", value = hostVersion)
         InsetDivider()
         InfoRow(label = "作者", value = "。。")
-        InsetDivider()
-        InfoRow(label = "历史版本", value = "查看更新说明和下载", onClick = openHistory)
-        if (updateError.isNotBlank()) {
-            Text(updateError, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
-        }
-        updateInfo?.takeIf { it.versionCode > BuildConfig.VERSION_CODE }?.let { update ->
-            InsetDivider()
-            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
-                Text("发现新版本", color = MiuixTheme.colorScheme.onSurface, fontWeight = FontWeight.Medium)
-                Text("${update.versionName}（${update.versionCode}）", color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 12.sp, modifier = Modifier.padding(top = 3.dp))
-            }
-            if (update.releaseNotes.isNotBlank()) {
-                Text(update.releaseNotes, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 12.sp, modifier = Modifier.padding(16.dp, 0.dp, 16.dp, 10.dp))
-            }
-            ActionRow("下载新版本", "打开系统下载") {
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(update.downloadUrl))
-                activity?.startActivity(intent)
-            }
-        }
-    }
-    if (showHistoryDialog) {
-        WindowDialog(
-            show = true,
-            title = "历史版本",
-            onDismissRequest = { showHistoryDialog = false },
-            content = {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    if (historyError.isNotBlank()) {
-                        Text(historyError, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 14.sp)
-                    }
-                    historyItems.forEachIndexed { index, version ->
-                        if (index > 0) InsetDivider(start = 0.dp)
-                        Text("${version.versionName}（${version.versionCode}）", color = MiuixTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp))
-                        Text(version.releaseNotes.ifBlank { "暂无更新说明" }, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
-                        Text(formatFileSize(version.size), color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
-                        TextButton("下载此版本", onClick = {
-                            activity?.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(version.downloadUrl)))
-                        }, colors = ButtonDefaults.textButtonColorsPrimary())
-                    }
-                }
-            }
-        )
-    }
-    if (showUpdateDialog) {
-        updateInfo?.takeIf { it.versionCode > BuildConfig.VERSION_CODE }?.let { update ->
-            WindowDialog(
-                show = true,
-                title = "发现新版本 ${update.versionName}",
-                onDismissRequest = { showUpdateDialog = false },
-                content = {
-                    Column {
-                        Text(update.releaseNotes.ifBlank { "有新的模块版本可用" }, color = MiuixTheme.colorScheme.onSurface, fontSize = 14.sp)
-                        Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextButton("忽略此版本", onClick = {
-                                updatePrefs.edit().putInt(MODULE_UPDATE_IGNORED_CODE, update.versionCode).putBoolean("has_update", false).apply()
-                                showUpdateDialog = false
-                            }, modifier = Modifier.weight(1f), colors = ButtonDefaults.textButtonColorsPrimary())
-                            TextButton("下载更新", onClick = {
-                                activity?.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(update.downloadUrl)))
-                                showUpdateDialog = false
-                            }, modifier = Modifier.weight(1f), colors = ButtonDefaults.textButtonColorsPrimary())
-                        }
-                    }
-                }
-            )
-        }
-    }
-}
-@Composable
-internal fun ModuleUpdateDialog(
-    context: Context,
-    activity: Activity?,
-    update: ModuleUpdateInfo,
-    prefs: SharedPreferences,
-    onDismiss: () -> Unit
-) {
-    WindowDialog(
-        show = true,
-        title = "发现新版本 ${update.versionName}",
-        onDismissRequest = onDismiss,
-        content = {
-            Column {
-                Text(update.releaseNotes.ifBlank { "有新的模块版本可用" }, color = MiuixTheme.colorScheme.onSurface, fontSize = 14.sp)
-                Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton("忽略此版本", onClick = {
-                        prefs.edit().putInt(MODULE_UPDATE_IGNORED_CODE, update.versionCode).putBoolean("has_update", false).apply()
-                        onDismiss()
-                    }, modifier = Modifier.weight(1f), colors = ButtonDefaults.textButtonColorsPrimary())
-                    TextButton("下载更新", onClick = {
-                        activity?.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(update.downloadUrl)))
-                        onDismiss()
-                    }, modifier = Modifier.weight(1f), colors = ButtonDefaults.textButtonColorsPrimary())
-                }
-            }
-        }
-    )
-}
-
-internal data class ModuleVersionHistory(
-    val versionName: String,
-    val versionCode: Int,
-    val releaseNotes: String,
-    val size: Long,
-    val downloadUrl: String
-) {
-    companion object {
-        fun fromJson(value: JSONObject, baseUrl: String): ModuleVersionHistory = ModuleVersionHistory(
-            value.optString("versionName"),
-            value.optInt("versionCode"),
-            value.optString("releaseNotes"),
-            value.optLong("size"),
-            value.optString("apkUrl").let { if (it.startsWith("http")) it else baseUrl.trimEnd('/') + it }
-        )
     }
 }
 
@@ -7713,16 +7425,6 @@ internal fun formatFileSize(size: Long): String = when {
     size >= 1024 -> String.format("%.1f KiB", size / 1024.0)
     else -> "$size B"
 }
-
-internal data class ModuleUpdateInfo(val versionName: String, val versionCode: Int, val releaseNotes: String, val downloadUrl: String) {
-    companion object {
-        fun fromJson(value: JSONObject, baseUrl: String): ModuleUpdateInfo = ModuleUpdateInfo(
-            value.optString("versionName"), value.optInt("versionCode"), value.optString("releaseNotes"),
-            value.optString("apkUrl").let { if (it.startsWith("http")) it else baseUrl.trimEnd('/') + it }
-        )
-    }
-}
-
 
 @Composable
 internal fun ConfigBackupCard(
