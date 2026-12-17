@@ -88,10 +88,6 @@ public final class WeChatNotifyApi {
 
             PendingIntent intent = buildChatPendingIntent(talker, idKey, idSalt);
             if (intent != null) builder.setContentIntent(intent);
-            android.graphics.Bitmap customAvatar =
-                    h.Hchat.hooks.items.customfriendavatar.CustomFriendAvatarStore
-                            .loadNotificationBitmap(hostContext, talker);
-            if (customAvatar != null) builder.setLargeIcon(customAvatar);
             nm.notify(nextNotifyId(idKey, idSalt), builder.build());
         } catch (Throwable e) {
             log("通知失败: " + e.getMessage());

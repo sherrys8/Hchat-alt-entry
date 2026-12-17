@@ -2922,20 +2922,11 @@ internal fun MainSettingsPage(
     val glassSupported = remember { isLiquidGlassSupported() }
     var floatingNav by remember(configVersion) { mutableStateOf(uiPrefs.getBoolean(KEY_FLOATING_NAV, true)) }
     var glassNav by remember(configVersion) { mutableStateOf(glassSupported && uiPrefs.getBoolean(KEY_GLASS_NAV, true)) }
-    val entertainmentListState = rememberLazyListState()
     val pluginListState = rememberLazyListState()
     val settingsListState = rememberLazyListState()
     val practicalProviders = providers.filter { it.category() == FeatureSettingsProvider.CATEGORY_PRACTICAL }
-    val entertainmentProviders = providers.filter { it.category() == FeatureSettingsProvider.CATEGORY_ENTERTAINMENT }
-    val enhanceProviders = providers.filter {
-        it.category() == FeatureSettingsProvider.CATEGORY_ENHANCE &&
-            it.featureId() != ScriptPluginFeature.ID
-    }
-    val practicalGroups = remember(practicalProviders, enhanceProviders) {
-        practicalFeatureGroups(practicalProviders, enhanceProviders)
-    }
-    val entertainmentGroups = remember(entertainmentProviders) {
-        entertainmentFeatureGroups(entertainmentProviders)
+    val practicalGroups = remember(practicalProviders) {
+        practicalFeatureGroups(practicalProviders)
     }
     val scrollBehavior = MiuixScrollBehavior()
     val scope = rememberCoroutineScope()
@@ -3002,7 +2993,6 @@ internal fun MainSettingsPage(
             val tab = tabs[page]
             val activeListState = when (tab) {
                 MainTab.PRACTICAL -> listState
-                MainTab.ENTERTAINMENT -> entertainmentListState
                 MainTab.PLUGIN -> pluginListState
                 MainTab.SETTINGS -> settingsListState
             }
@@ -3024,20 +3014,9 @@ internal fun MainSettingsPage(
                             groups = practicalGroups,
                             onOpenGroup = onOpenGroup
                         )
-                        if (practicalProviders.isEmpty() && enhanceProviders.isEmpty()) {
+                        if (practicalProviders.isEmpty()) {
                             item { SmallTitle(text = "实用功能") }
                             item { FeatureListCard(emptyList(), "暂无实用功能", onOpenProvider) }
-                        }
-                    }
-                    MainTab.ENTERTAINMENT -> {
-                        featureGroupMenu(
-                            title = "娱乐功能",
-                            groups = entertainmentGroups,
-                            onOpenGroup = onOpenGroup
-                        )
-                        if (entertainmentProviders.isEmpty()) {
-                            item { SmallTitle(text = "娱乐功能") }
-                            item { FeatureListCard(emptyList(), "暂无娱乐功能", onOpenProvider) }
                         }
                     }
                     MainTab.PLUGIN -> {
@@ -3118,167 +3097,22 @@ internal fun List<FeatureSettingsProvider>.filterByIds(vararg ids: String): List
 }
 
 internal fun practicalFeatureGroups(
-    practicalProviders: List<FeatureSettingsProvider>,
-    enhanceProviders: List<FeatureSettingsProvider>
+    practicalProviders: List<FeatureSettingsProvider>
 ): List<FeatureGroupEntry> {
     return listOf(
-        FeatureGroupEntry(
-            title = "聊天",
-            providers = practicalProviders.filterByIds(
-                AntiRecallFeature.ID,
-                MultiRecallFeature.ID,
-                AutoReplyFeature.ID,
-                MessageAffixFeature.ID,
-                LegacyChatInputFeature.ID,
-                LinkParseFeature.ID,
-                TypingReportBlockFeature.ID,
-                PatBlockFeature.ID,
-                AutoOriginalImageFeature.ID,
-                AutoViewOriginalFeature.ID,
-                RemoveForwardLimitFeature.ID,
-                MessageBlockFeature.ID,
-                QuickMarkReadFeature.ID,
-                MessageDetailsSettingsProvider.FEATURE_ID,
-                QuoteDeleteClearFeature.ID,
-                SwipeQuoteFeature.ID,
-                EmojiSaveFeature.ID,
-                EmojiCollectionLimitFeature.ID,
-                RemoveSubscribeAdsFeature.ID,
-                RemoveArticleAdsFeature.ID,
-                CallMediaLimitFeature.ID,
-                CallRingtoneBlockFeature.ID
-            )
-        ),
-        FeatureGroupEntry(
-            title = "语音",
-            providers = practicalProviders.filterByIds(
-                AudioTransformFeature.ID,
-                TextVoiceFeature.ID,
-                FakeVoiceDurationFeature.ID,
-                VoicePreviewFeature.ID,
-                VoiceForwardFeature.ID
-            )
-        ),
         FeatureGroupEntry(
             title = "红包转账",
             providers = practicalProviders.filterByIds(
                 AutoRedPacketFeature.ID,
-                AutoGiftFeature.ID,
-                AutoTransferFeature.ID,
-                FakeWalletBalanceFeature.ID,
-                RedPacketDetailsSettingsProvider.FEATURE_ID
-            )
-        ),
-        FeatureGroupEntry(title = "增强", providers = enhanceProviders),
-        FeatureGroupEntry(
-            title = "群组",
-            providers = practicalProviders.filterByIds(
-                GroupChatLabelFeature.ID,
-                AtAllNotificationBlockFeature.ID,
-                GroupLeaveMonitorFeature.ID,
-                GroupRenameMonitorFeature.ID
-            )
-        ),
-        FeatureGroupEntry(
-            title = "朋友圈",
-            providers = practicalProviders.filterByIds(
-                MomentsAutoLikeFeature.ID,
-                MomentsAutoCommentFeature.ID,
-                MomentsAutoForwardFeature.ID,
-                MomentsAutoRefreshFeature.ID,
-                MomentsContactFilterFeature.ID,
-                MomentsKeywordBlockFeature.ID,
-                MomentsBottomDetailFeature.ID,
-                MomentsPostNotificationFeature.ID,
-                OriginalMomentsUploadFeature.ID,
-                MomentsUploadTailFeature.ID,
-                SnsAntiRecallFeature.ID,
-                MomentsFakeLikeSettingsProvider.ID,
-                MomentsFakeCommentSettingsProvider.ID,
-                MomentsFakeForwardSettingsProvider.ID,
-                RemoveMomentsAdsFeature.ID
-            )
-        ),
-        FeatureGroupEntry(
-            title = "美化",
-            providers = practicalProviders.filterByIds(
-                MessageBubbleFeature.ID,
-                MessageTextColorFeature.ID,
-                HomeTextColorFeature.ID,
-                ChatTimeStyleFeature.ID,
-                InputHintFeature.ID,
-                HideChatAvatarFeature.ID,
-                RoundAvatarFeature.ID,
-                CustomFriendAvatarFeature.ID,
-                CustomBottomBarFeature.ID,
-                FloatingBottomBarSettings.FEATURE_ID
+                AutoTransferFeature.ID
             )
         ),
         FeatureGroupEntry(
             title = "界面",
             providers = practicalProviders.filterByIds(
                 SettingsFeature.ID,
-                PluginAgentEntryProvider.ID,
-                FloatingShortcutFeature.ID,
-                ProfileIdFeature.ID,
-                GroupMemberHistorySettingsProvider.FEATURE_ID,
-                QuickContactEditFeature.ID,
-                QuickGroupChatLabelFeature.ID,
-                QuickMomentsFeature.ID,
-                QuickTerminateFeature.ID,
-                HideChatMenuFeature.ID
+                PluginAgentEntryProvider.ID
             )
-        ),
-        FeatureGroupEntry(
-            title = "杂项",
-            providers = practicalProviders.filterByIds(
-                WeChatKeepAliveFeature.ID,
-                WeChatTabletFeature.ID,
-                DisableHotUpdateFeature.ID,
-                FakeMiniProgramBaseLibFeature.ID,
-                SkipMiniProgramVideoAdsFeature.ID,
-                SkipGlobalMiniProgramSplashAdsFeature.ID,
-                FakeLocationFeature.ID,
-                GameEmojiFeature.ID,
-                FakeScanCameraFeature.ID,
-                FinderMediaDownloadFeature.ID,
-                SkipWebRiskSettingsProvider.FEATURE_ID
-            )
-        )
-    ).filter { it.providers.isNotEmpty() }
-}
-
-internal fun entertainmentFeatureGroups(
-    entertainmentProviders: List<FeatureSettingsProvider>
-): List<FeatureGroupEntry> {
-    return listOf(
-        FeatureGroupEntry(
-            title = "点歌",
-            providers = entertainmentProviders.filterByIds(QQMusicOrderFeature.ID)
-        ),
-        FeatureGroupEntry(
-            title = "群聊",
-            providers = entertainmentProviders.filterByIds(
-                RealNameTailFeature.ID,
-                GroupNicknameColorSettings.FEATURE_ID,
-                MemberTitleFeature.ID
-            )
-        ),
-        FeatureGroupEntry(
-            title = "状态",
-            providers = entertainmentProviders.filterByIds(StatusTextLimitFeature.ID)
-        ),
-        FeatureGroupEntry(
-            title = "聊天",
-            providers = entertainmentProviders.filterByIds(EditMessageFeature.ID)
-        ),
-        FeatureGroupEntry(
-            title = "抓包",
-            providers = entertainmentProviders.filterByIds(ProtobufPacketFeature.ID)
-        ),
-        FeatureGroupEntry(
-            title = "调试",
-            providers = entertainmentProviders.filterByIds(CrashReportSettingsProvider.ID)
         )
     ).filter { it.providers.isNotEmpty() }
 }
@@ -3308,14 +3142,8 @@ internal fun SettingsSearchPage(
     val uiPrefs = remember { HchatStorage.preferences(context, UI_PREFS_NAME) }
     var searchHistory by remember { mutableStateOf(readSearchHistory(uiPrefs)) }
     val practicalProviders = providers.filter { it.category() == FeatureSettingsProvider.CATEGORY_PRACTICAL }
-    val entertainmentProviders = providers.filter { it.category() == FeatureSettingsProvider.CATEGORY_ENTERTAINMENT }
-    val enhanceProviders = providers.filter {
-        it.category() == FeatureSettingsProvider.CATEGORY_ENHANCE &&
-            it.featureId() != ScriptPluginFeature.ID
-    }
-    val groups = remember(practicalProviders, enhanceProviders, entertainmentProviders) {
-        practicalFeatureGroups(practicalProviders, enhanceProviders) +
-            entertainmentFeatureGroups(entertainmentProviders)
+    val groups = remember(practicalProviders) {
+        practicalFeatureGroups(practicalProviders)
     }
     val featureResults = remember(query, groups, providers) {
         filterFeatureSearchResults(query, groups, providers)
@@ -3714,7 +3542,6 @@ internal fun FeatureGroupSettingsPage(
 
 internal enum class MainTab {
     PRACTICAL,
-    ENTERTAINMENT,
     PLUGIN,
     SETTINGS
 }
@@ -4487,7 +4314,6 @@ internal fun MainNavigationBar(
     val items = remember {
         listOf(
             MainNavItem(MainTab.PRACTICAL, "实用", NavIcons.Practical),
-            MainNavItem(MainTab.ENTERTAINMENT, "娱乐", NavIcons.Entertainment),
             MainNavItem(MainTab.PLUGIN, "插件", NavIcons.Modules),
             MainNavItem(MainTab.SETTINGS, "设置", NavIcons.Settings)
         )

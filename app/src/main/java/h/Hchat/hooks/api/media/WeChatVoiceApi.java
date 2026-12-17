@@ -10,7 +10,6 @@ import android.text.TextUtils;
 import h.Hchat.dexkit.DexFinder;
 import h.Hchat.hooks.api.core.WeChatApis;
 import h.Hchat.hooks.api.net.WeChatNetworkApi;
-import h.Hchat.hooks.items.fakevoiceduration.FakeVoiceDurationFeature;
 import h.Hchat.utils.HLog;
 import h.Hchat.utils.KavaReflector;
 import me.yun.silk.AacCodec;
@@ -589,9 +588,6 @@ public final class WeChatVoiceApi {
     }
 
     private int displayVoiceDuration(int durationMillis) {
-        if (FakeVoiceDurationFeature.isEnabled(hostContext)) {
-            return FakeVoiceDurationFeature.durationMillis(hostContext);
-        }
         return Math.min(LONG_VOICE_DURATION_MS, actualVoiceDuration(durationMillis));
     }
 

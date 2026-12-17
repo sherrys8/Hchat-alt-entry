@@ -1,13 +1,10 @@
 package h.Hchat.hooks.items.settings
 
-import h.Hchat.crash.CrashReportSettingsProvider
 import h.Hchat.dexkit.SettingsDexFinder
 import h.Hchat.hooks.api.ui.SettingsInjector
 import h.Hchat.hooks.core.DexInstallScheduler
 import h.Hchat.hooks.core.Feature
 import h.Hchat.hooks.core.FeatureContext
-import h.Hchat.hooks.items.quickread.QuickMarkReadRuntime
-import h.Hchat.hooks.items.quickterminate.QuickTerminateRuntime
 import h.Hchat.ui.FeatureSettingsProvider
 import h.Hchat.utils.HLog
 
@@ -23,7 +20,6 @@ class SettingsFeature : Feature {
     override fun onInit(context: FeatureContext) {
         context.uiRegistry().registerProvider(SettingsEntryProvider())
         context.uiRegistry().registerProvider(PluginAgentEntryProvider())
-        context.uiRegistry().registerProvider(CrashReportSettingsProvider())
     }
 
     @Throws(Throwable::class)
@@ -43,9 +39,7 @@ class SettingsFeature : Feature {
             val entrySettings = SettingsEntrySettings(context.hostContext())
             settingsDexFinder.resolveAll(
                 entrySettings.plusMenuEnabled() ||
-                    entrySettings.pluginAgentPlusMenuEnabled() ||
-                    QuickMarkReadRuntime.isPlusMenuEnabled(context.hostContext()) ||
-                    QuickTerminateRuntime.isEnabled(context.hostContext())
+                    entrySettings.pluginAgentPlusMenuEnabled()
             )
 
             val injector = SettingsInjector(

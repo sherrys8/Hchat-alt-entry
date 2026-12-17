@@ -3,10 +3,7 @@ package h.Hchat.hooks.api.ui;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
-import android.content.res.ColorStateList;
 import android.graphics.Color;
-import android.graphics.PorterDuff;
-import android.graphics.drawable.Drawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.SparseArray;
@@ -34,8 +31,6 @@ import de.robv.android.xposed.XposedHelpers;
 
 import h.Hchat.dexkit.SettingsDexFinder;
 import h.Hchat.hooks.core.HookRegistry;
-import h.Hchat.hooks.items.quickread.QuickMarkReadRuntime;
-import h.Hchat.hooks.items.quickterminate.QuickTerminateRuntime;
 import h.Hchat.hooks.items.settings.SettingsEntrySettings;
 import h.Hchat.ui.SettingsUI;
 import h.Hchat.utils.KavaReflector;
@@ -64,10 +59,6 @@ public class SettingsInjector {
     private static final String SETTING_ITEM_ID = "SettingGroup_Main_Other_Hchat";
     private static final int HCHAT_PLUS_MENU_ID = -1212373075;
     private static final int HCHAT_PLUS_LONG_PRESS_TAG = -1212373074;
-    private static final int QUICK_READ_PLUS_MENU_ID = -1212373073;
-    private static final String QUICK_READ_PLUS_MENU_TITLE = "全部已读";
-    private static final int QUICK_TERMINATE_PLUS_MENU_ID = -1212373072;
-    private static final String QUICK_TERMINATE_PLUS_MENU_TITLE = "快捷终止";
     private static final int PLUGIN_AGENT_PLUS_MENU_ID = -1212373071;
     private static final String PLUGIN_AGENT_PLUS_MENU_TITLE = "插件 Agent";
 
@@ -114,23 +105,12 @@ public class SettingsInjector {
         return entrySettings != null && entrySettings.plusMenuEnabled();
     }
 
-    private boolean isQuickReadPlusMenuEnabled() {
-        return QuickMarkReadRuntime.isPlusMenuEnabled(hostContext);
-    }
-
-    private boolean isQuickTerminatePlusMenuEnabled() {
-        return QuickTerminateRuntime.isEnabled(hostContext);
-    }
-
     private boolean isPluginAgentPlusMenuEnabled() {
         return entrySettings != null && entrySettings.pluginAgentPlusMenuEnabled();
     }
 
     private boolean isPlusMenuHookRequired() {
-        return isPlusMenuEnabled()
-                || isPluginAgentPlusMenuEnabled()
-                || isQuickReadPlusMenuEnabled()
-                || isQuickTerminatePlusMenuEnabled();
+        return isPlusMenuEnabled() || isPluginAgentPlusMenuEnabled();
     }
 
     private boolean isPlusLongPressEnabled() {
@@ -859,10 +839,6 @@ public class SettingsInjector {
 
                         param.setResult(null);
                         dismissPlusMenu(param.thisObject);
-                        if (itemId == QUICK_TERMINATE_PLUS_MENU_ID) {
-                            QuickTerminateRuntime.terminateCurrentProcess();
-                            return;
-                        }
 
                         Context context = findContextFieldValue(param.thisObject);
                         if (context == null) return;
@@ -870,8 +846,6 @@ public class SettingsInjector {
                             showModuleSettingsPage(context);
                         } else if (itemId == PLUGIN_AGENT_PLUS_MENU_ID) {
                             showScriptPluginAgentPage(context);
-                        } else if (itemId == QUICK_READ_PLUS_MENU_ID) {
-                            QuickMarkReadRuntime.markAllRead(context, true);
                         }
                     } catch (Throwable e) {
                         h.Hchat.utils.HLog.e(TAG + " [PlusMenu] 处理菜单点击失败: " + e.getMessage(), e);
@@ -894,15 +868,6 @@ public class SettingsInjector {
         if (!isPlusMenuEnabled()) {
             changed |= removePlusMenuItem(items, HCHAT_PLUS_MENU_ID, PREFS_TITLE);
         }
-        if (!isQuickReadPlusMenuEnabled()) {
-            changed |= removePlusMenuItem(items, QUICK_READ_PLUS_MENU_ID, QUICK_READ_PLUS_MENU_TITLE);
-        }
-        if (!isQuickTerminatePlusMenuEnabled()) {
-            changed |= removePlusMenuItem(
-                    items,
-                    QUICK_TERMINATE_PLUS_MENU_ID,
-                    QUICK_TERMINATE_PLUS_MENU_TITLE);
-        }
         if (!isPluginAgentPlusMenuEnabled()) {
             changed |= removePlusMenuItem(
                     items,
@@ -914,12 +879,7 @@ public class SettingsInjector {
             return;
         }
         if (containsPlusMenuItem(items, HCHAT_PLUS_MENU_ID, PREFS_TITLE)
-                && containsPlusMenuItem(items, QUICK_READ_PLUS_MENU_ID, QUICK_READ_PLUS_MENU_TITLE)
-                && containsPlusMenuItem(items, PLUGIN_AGENT_PLUS_MENU_ID, PLUGIN_AGENT_PLUS_MENU_TITLE)
-                && containsPlusMenuItem(
-                        items,
-                        QUICK_TERMINATE_PLUS_MENU_ID,
-                        QUICK_TERMINATE_PLUS_MENU_TITLE)) {
+                && containsPlusMenuItem(items, PLUGIN_AGENT_PLUS_MENU_ID, PLUGIN_AGENT_PLUS_MENU_TITLE)) {
             ensurePlusMenuAdapterViewHook(adapter);
             if (adapter != null) {
                 adapter.notifyDataSetChanged();
@@ -949,27 +909,6 @@ public class SettingsInjector {
                     sampleItem,
                     PLUGIN_AGENT_PLUS_MENU_ID,
                     PLUGIN_AGENT_PLUS_MENU_TITLE);
-        }
-        if (isQuickReadPlusMenuEnabled()
-                && !containsPlusMenuItem(items, QUICK_READ_PLUS_MENU_ID, QUICK_READ_PLUS_MENU_TITLE)) {
-            changed |= appendPlusMenuItem(
-                    items,
-                    sampleWrapper.getClass(),
-                    sampleItem,
-                    QUICK_READ_PLUS_MENU_ID,
-                    QUICK_READ_PLUS_MENU_TITLE);
-        }
-        if (isQuickTerminatePlusMenuEnabled()
-                && !containsPlusMenuItem(
-                        items,
-                        QUICK_TERMINATE_PLUS_MENU_ID,
-                        QUICK_TERMINATE_PLUS_MENU_TITLE)) {
-            changed |= appendPlusMenuItem(
-                    items,
-                    sampleWrapper.getClass(),
-                    sampleItem,
-                    QUICK_TERMINATE_PLUS_MENU_ID,
-                    QUICK_TERMINATE_PLUS_MENU_TITLE);
         }
         if (changed && adapter != null) {
             adapter.notifyDataSetChanged();
@@ -1070,15 +1009,6 @@ public class SettingsInjector {
     private int plusMenuWrapperId(Object wrapper) {
         if (isPlusMenuWrapper(wrapper, HCHAT_PLUS_MENU_ID, PREFS_TITLE)) {
             return HCHAT_PLUS_MENU_ID;
-        }
-        if (isPlusMenuWrapper(wrapper, QUICK_READ_PLUS_MENU_ID, QUICK_READ_PLUS_MENU_TITLE)) {
-            return QUICK_READ_PLUS_MENU_ID;
-        }
-        if (isPlusMenuWrapper(
-                wrapper,
-                QUICK_TERMINATE_PLUS_MENU_ID,
-                QUICK_TERMINATE_PLUS_MENU_TITLE)) {
-            return QUICK_TERMINATE_PLUS_MENU_ID;
         }
         if (isPlusMenuWrapper(
                 wrapper,
@@ -1216,7 +1146,7 @@ public class SettingsInjector {
                         Object helper = findPlusMenuHelperFieldValue(param.thisObject);
                         int itemId = readPlusMenuItemId(helper, position);
                         if (itemId == Integer.MIN_VALUE) return;
-                        applyPlusMenuIcon((View) result, itemId);
+                        applyHchatPlusMenuIcon((View) result);
                     } catch (Throwable e) {
                         h.Hchat.utils.HLog.e(TAG + " [PlusMenu] 设置菜单图标失败: " + e.getMessage(), e);
                     }
@@ -1352,29 +1282,6 @@ public class SettingsInjector {
         imageView.setImageDrawable(new HchatAgentIconDrawable(
                 Color.WHITE,
                 HchatAgentIconDrawable.Frame.ROUNDED_RECTANGLE));
-    }
-
-    private void applyPlusMenuIcon(View rowView, int itemId) {
-        if (itemId == QUICK_TERMINATE_PLUS_MENU_ID) {
-            applyQuickTerminatePowerIcon(rowView);
-        } else {
-            applyHchatPlusMenuIcon(rowView);
-        }
-    }
-
-    private void applyQuickTerminatePowerIcon(View rowView) {
-        ImageView imageView = findFirstImageView(rowView);
-        if (imageView == null) return;
-        Drawable icon = rowView.getContext().getDrawable(android.R.drawable.ic_lock_power_off);
-        if (icon == null) return;
-        icon = icon.mutate();
-        icon.setTint(Color.WHITE);
-        imageView.setVisibility(View.VISIBLE);
-        imageView.setAlpha(1.0f);
-        imageView.setImageDrawable(icon);
-        imageView.setImageTintMode(PorterDuff.Mode.SRC_IN);
-        imageView.setImageTintList(ColorStateList.valueOf(Color.WHITE));
-        imageView.setColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN);
     }
 
     private ImageView findFirstImageView(View view) {

@@ -4,7 +4,6 @@ import android.app.Application;
 import android.content.Context;
 import android.os.Process;
 
-import h.Hchat.crash.CrashReportRuntime;
 import h.Hchat.dexkit.DexFinder;
 import h.Hchat.hooks.api.media.WeChatImageApi;
 import h.Hchat.hooks.core.FeatureRegistry;
@@ -12,19 +11,10 @@ import h.Hchat.hooks.core.FeatureContext;
 import h.Hchat.hooks.core.DexInstallScheduler;
 import h.Hchat.hooks.core.FeatureManager;
 import h.Hchat.hooks.core.HookRegistry;
-import h.Hchat.hooks.items.fakelocation.FakeLocationFeature;
-import h.Hchat.hooks.items.custombottombar.CustomBottomBarFeature;
-import h.Hchat.hooks.items.conversationtabs.ConversationTabsFeature;
-import h.Hchat.hooks.items.hotupdate.DisableHotUpdateFeature;
-import h.Hchat.hooks.items.miniprogrambaselib.FakeMiniProgramBaseLibFeature;
-import h.Hchat.hooks.items.miniprogramsplashad.SkipGlobalMiniProgramSplashAdsFeature;
-import h.Hchat.hooks.items.miniprogramvideoad.SkipMiniProgramVideoAdsFeature;
-import h.Hchat.hooks.items.floatingshortcut.FloatingShortcutRuntime;
 import h.Hchat.hooks.items.script.ScriptPluginRuntime;
 import h.Hchat.hooks.items.script.agent.CodexWebGuard;
 import h.Hchat.hooks.items.script.agent.ModuleResourceMenuFallback;
 import h.Hchat.hooks.items.script.agent.ScriptPluginAgentLocalReverseTools;
-import h.Hchat.hooks.items.tablet.WeChatTabletFeature;
 import h.Hchat.loader.utils.NativeLibraryLoader;
 import h.Hchat.preferences.ConfigStore;
 import h.Hchat.preferences.TermsGate;
@@ -47,13 +37,12 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 /**
  * 模块入口。
  *
- * 启动流程：
+ * 精简版启动流程：
  * 1. handleLoadPackage → 过滤目标包 + 目标进程
- * 2. 小程序子进程安装必要的缓存 Hook 和显式声明的小程序脚本插件
- * 3. 主进程在 Tinker attach 后优先安装自定义底栏 Hook
- * 4. Application.onCreate 后异步初始化完整模块
+ * 2. 小程序子进程只安装显式声明的小程序脚本插件
+ * 3. Application.onCreate 后异步初始化红包、转账与脚本插件
  *
- * 进程过滤：普通功能只在微信主进程加载；:appbrand* 使用独立的轻量运行时。
+ * 进程过滤：主进程加载完整精简模块；:appbrand* 使用独立的脚本插件运行时。
  */
 public class ModuleEntry implements IXposedHookLoadPackage {
     private static final String TAG = "[Hchat:Entry]";
@@ -77,13 +66,7 @@ public class ModuleEntry implements IXposedHookLoadPackage {
             return;
         }
 
-        // 热更新加载发生在 Tinker attach 阶段，必须早于普通功能初始化安装。
-        installHotUpdateEarlyHook(lpparam);
-
-        // 平板模式需要在微信所有进程保持一致，避免升级/降级后登录态校验看到不同设备形态。
-        installTabletEarlyHook(lpparam);
-
-        // 2. 子进程只安装明确需要的最小 Hook。
+        // 2. 子进程只安装脚本插件需要的最小 Hook。
         if (!isMainProcess(lpparam)) {
             if (isAppBrandProcess(lpparam)) {
                 installAppBrandProcessHook(lpparam);
@@ -96,41 +79,14 @@ public class ModuleEntry implements IXposedHookLoadPackage {
                 lpparam.classLoader,
                 message -> HLog.e("[Hchat:WechatApi] " + message));
 
-        // 底栏在 LauncherUI 首帧前创建，必须早于完整 DexKit 初始化安装 Hook。
-        installCustomBottomBarEarlyHook(lpparam);
-
         // 4. Hook Application.onCreate，等 Application 完全初始化后再启动模块
         HookRegistry.get().add(XposedHelpers.findAndHookMethod(
                 Application.class,
                 "onCreate",
                 new XC_MethodHook() {
                     @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        Application app = (Application) param.thisObject;
-                        if (TermsGate.INSTANCE.isAccepted(app)) {
-                            CrashReportRuntime.prepare(app);
-                        }
-                    }
-
-                    @Override
                     protected void afterHookedMethod(MethodHookParam param) {
                         Application app = (Application) param.thisObject;
-                        if (TermsGate.INSTANCE.isAccepted(app)) {
-                            CrashReportRuntime.install(app, ModuleEntry.this.getClass().getClassLoader());
-                            // 标签栏先捕获首页根视图，不能等待后台 DexKit 初始化后再挂载。
-                            try {
-                                ConversationTabsFeature.installEarly(resolveHostClassLoader(app, lpparam));
-                            } catch (Throwable e) {
-                                HLog.e(TAG + " 标签分组早期安装失败", e);
-                            }
-                            // 悬浮入口不依赖 DexKit，先注册生命周期，避免错过首个 Activity。
-                            try {
-                                FloatingShortcutRuntime.INSTANCE.install(app);
-                            } catch (Throwable e) {
-                                HLog.e(TAG + " 悬浮快捷菜单早期安装失败", e);
-                            }
-                        }
-                        installCustomBottomBarEarly(app, resolveHostClassLoader(app, lpparam));
                         new Thread(() -> initModule(app, lpparam), "Hchat-Init").start();
                     }
                 }
@@ -209,22 +165,6 @@ public class ModuleEntry implements IXposedHookLoadPackage {
                                             XC_LoadPackage.LoadPackageParam lpparam,
                                             boolean applicationReady) {
         if (!TermsGate.INSTANCE.isAccepted(context)) return;
-        boolean failed = false;
-        if (FakeMiniProgramBaseLibFeature.isEnabled(context)
-                && !FakeMiniProgramBaseLibFeature.installAppBrandProcessHook(context, classLoader)) {
-            failed = true;
-        }
-        if (SkipMiniProgramVideoAdsFeature.isEnabled(context)
-                && !SkipMiniProgramVideoAdsFeature.install(context, classLoader)) {
-            failed = true;
-        }
-        if (SkipGlobalMiniProgramSplashAdsFeature.isEnabled(context)) {
-            SkipGlobalMiniProgramSplashAdsFeature.scheduleAppBrandProcessHook(context, classLoader);
-        }
-        if (FakeLocationFeature.isEnabled(context)
-                && !FakeLocationFeature.installAppBrandProcessHook(context, classLoader)) {
-            failed = true;
-        }
         if (applicationReady) {
             ScriptPluginRuntime.installAppBrandProcess(
                     context,
@@ -232,169 +172,9 @@ public class ModuleEntry implements IXposedHookLoadPackage {
                     lpparam.processName
             );
         }
-        if (failed && applicationReady) {
-            HLog.e(TAG + " 小程序进程Hook安装失败: " + lpparam.processName);
-        }
     }
 
     // ============ 模块初始化 ============
-
-    private void installHotUpdateEarlyHook(XC_LoadPackage.LoadPackageParam lpparam) {
-        try {
-            HookRegistry.get().add(XposedHelpers.findAndHookMethod(
-                    "com.tencent.tinker.loader.app.TinkerApplication",
-                    lpparam.classLoader,
-                    "onBaseContextAttached",
-                    Context.class,
-                    long.class,
-                    long.class,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            installHotUpdateForAttach(lpparam, param, "before");
-                        }
-
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam param) {
-                            installHotUpdateForAttach(lpparam, param, "after");
-                        }
-                    }
-            ));
-        } catch (Throwable e) {
-            HLog.e(TAG + " 热更新早期入口安装失败: " + e.getMessage(), e);
-        }
-    }
-
-    private void installHotUpdateForAttach(XC_LoadPackage.LoadPackageParam lpparam,
-                                           XC_MethodHook.MethodHookParam param,
-                                           String stage) {
-        try {
-            Context context = (Context) param.args[0];
-            if (!TermsGate.INSTANCE.isAccepted(context)) return;
-            if (!DisableHotUpdateFeature.isEnabled(context)) return;
-            if ("before".equals(stage)) {
-                DisableHotUpdateFeature.installEarly(context, lpparam.classLoader);
-                return;
-            }
-            new Thread(() -> {
-                DexInstallScheduler.runDexKitTask(() -> {
-                    try {
-                        ClassLoader hostClassLoader = resolveTinkerClassLoader(param.thisObject);
-                        if (hostClassLoader == null) {
-                            hostClassLoader = resolveHostClassLoader(context, lpparam);
-                        }
-                        NativeLibraryLoader nativeLibraryLoader = new NativeLibraryLoader();
-                        nativeLibraryLoader.loadDexKit(context, ModuleEntry.this.getClass().getClassLoader());
-                        DexKitBridge dexKit = createDexKitBridge(hostClassLoader, lpparam.appInfo.sourceDir);
-                        DisableHotUpdateFeature.install(context, hostClassLoader, dexKit);
-                    } catch (Throwable e) {
-                        HLog.e(TAG + " 热更新后置安装失败: " + e.getMessage(), e);
-                    }
-                });
-            }, "Hchat-HotUpdateHook").start();
-        } catch (SecurityException e) {
-            throw e;
-        } catch (Throwable e) {
-            HLog.e(TAG + " 热更新早期Hook失败(" + stage + "): " + e.getMessage(), e);
-        }
-    }
-
-    private void installTabletEarlyHook(XC_LoadPackage.LoadPackageParam lpparam) {
-        try {
-            HookRegistry.get().add(XposedHelpers.findAndHookMethod(
-                    "com.tencent.tinker.loader.app.TinkerApplication",
-                    lpparam.classLoader,
-                    "onBaseContextAttached",
-                    Context.class,
-                    long.class,
-                    long.class,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            installTabletHookForAttach(lpparam, param, "before");
-                        }
-
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam param) {
-                            installTabletHookForAttach(lpparam, param, "after");
-                        }
-                    }
-            ));
-        } catch (Throwable e) {
-            HLog.e(TAG + " 平板模式早期入口安装失败: " + e.getMessage(), e);
-        }
-    }
-
-    private void installCustomBottomBarEarlyHook(XC_LoadPackage.LoadPackageParam lpparam) {
-        try {
-            HookRegistry.get().add(XposedHelpers.findAndHookMethod(
-                    "com.tencent.tinker.loader.app.TinkerApplication",
-                    lpparam.classLoader,
-                    "onBaseContextAttached",
-                    Context.class,
-                    long.class,
-                    long.class,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam param) {
-                            Context context = (Context) param.args[0];
-                            ClassLoader classLoader = resolveTinkerClassLoader(param.thisObject);
-                            if (classLoader == null) {
-                                classLoader = resolveHostClassLoader(context, lpparam);
-                            }
-                            installCustomBottomBarEarly(context, classLoader);
-                        }
-                    }
-            ));
-        } catch (Throwable e) {
-            HLog.e(TAG + " 自定义底栏早期入口安装失败: " + e.getMessage(), e);
-        }
-    }
-
-    private void installCustomBottomBarEarly(Context context, ClassLoader classLoader) {
-        try {
-            if (!TermsGate.INSTANCE.isAccepted(context)) return;
-            CustomBottomBarFeature.installEarly(context, classLoader);
-        } catch (Throwable e) {
-            HLog.e(TAG + " 自定义底栏早期Hook失败: " + e.getMessage(), e);
-        }
-    }
-
-    private void installTabletHookForAttach(XC_LoadPackage.LoadPackageParam lpparam,
-                                            XC_MethodHook.MethodHookParam param,
-                                            String stage) {
-        try {
-            Context context = (Context) param.args[0];
-            if (!TermsGate.INSTANCE.isAccepted(context)) return;
-            if (!WeChatTabletFeature.isEnabled(context)) return;
-            ClassLoader resolvedClassLoader = resolveTinkerClassLoader(param.thisObject);
-            if (resolvedClassLoader == null) {
-                resolvedClassLoader = resolveHostClassLoader(context, lpparam);
-            }
-            final ClassLoader hostClassLoader = resolvedClassLoader;
-            // 缓存安装不使用 DexKit，避免主线程等待后台预热持有的串行门。
-            if (WeChatTabletFeature.installCached(context, hostClassLoader)) return;
-            DexInstallScheduler.runDexKitTask(() -> {
-                if (WeChatTabletFeature.installCached(context, hostClassLoader)) return;
-                if (!"after".equals(stage)) {
-                    if (!DisableHotUpdateFeature.isEnabled(context)) return;
-                    NativeLibraryLoader nativeLibraryLoader = new NativeLibraryLoader();
-                    nativeLibraryLoader.loadDexKit(context, ModuleEntry.this.getClass().getClassLoader());
-                    DexKitBridge dexKit = createDexKitBridge(lpparam.classLoader, lpparam.appInfo.sourceDir);
-                    WeChatTabletFeature.install(context, lpparam.classLoader, dexKit);
-                    return;
-                }
-                NativeLibraryLoader nativeLibraryLoader = new NativeLibraryLoader();
-                nativeLibraryLoader.loadDexKit(context, ModuleEntry.this.getClass().getClassLoader());
-                DexKitBridge dexKit = createDexKitBridge(hostClassLoader, lpparam.appInfo.sourceDir);
-                WeChatTabletFeature.install(context, hostClassLoader, dexKit);
-            });
-        } catch (SecurityException e) {
-            throw e;
-        } catch (Throwable e) {
-            HLog.e(TAG + " 平板模式早期Hook失败(" + stage + "): " + e.getMessage(), e);
-        }
-    }
 
     private ClassLoader resolveTinkerClassLoader(Object tinkerApplication) {
         try {

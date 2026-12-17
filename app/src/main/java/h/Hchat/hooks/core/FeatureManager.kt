@@ -2,7 +2,6 @@ package h.Hchat.hooks.core
 
 import h.Hchat.event.Events
 import h.Hchat.hooks.items.settings.SettingsFeature
-import h.Hchat.hooks.items.conversationgroup.ConversationGroupHomeProjection
 import h.Hchat.preferences.TermsGate
 import h.Hchat.utils.HLog
 import java.util.Collections
@@ -89,8 +88,6 @@ class FeatureManager {
             }
         }
         installedFeatures.clear()
-        // 首页投影由聊天分组与标签栏共享，只在全量卸载后复位。
-        ConversationGroupHomeProjection.resetAfterUnhookAll()
     }
 
     private fun safeName(feature: Feature): String {
