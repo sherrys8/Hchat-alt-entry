@@ -151,7 +151,7 @@ object VoiceForwardMiuixDialog {
         onDismiss: () -> Unit,
         position: DialogPosition = DialogPosition.BOTTOM
     ): DialogHandle {
-        return show(activity, onDismiss) { close ->
+        return show(activity, onDismiss) { close, closeWithResult ->
             PositionedWindowDialog(
                 show = true,
                 title = title,
@@ -186,7 +186,7 @@ object VoiceForwardMiuixDialog {
         copyText: String,
         onDismiss: () -> Unit
     ): DialogHandle {
-        return show(activity, onDismiss) { close ->
+        return show(activity, onDismiss) { close, closeWithResult ->
             val copyLog = {
                 val copied = runCatching {
                     val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -259,7 +259,7 @@ object VoiceForwardMiuixDialog {
         return show(activity, {
             if (resolved.compareAndSet(false, true)) onResult(false)
             onDismiss()
-        }) { close ->
+        }) { close, closeWithResult ->
             PositionedWindowDialog(
                 show = true,
                 title = title,
@@ -288,8 +288,7 @@ object VoiceForwardMiuixDialog {
                                 text = "确定",
                                 onClick = {
                                     if (resolved.compareAndSet(false, true)) {
-                                        close()
-                                        postAfterDialogClose(activity) { onResult(true) }
+                                        closeWithResult { onResult(true) }
                                     }
                                 },
                                 modifier = Modifier.weight(1f),
@@ -308,7 +307,7 @@ object VoiceForwardMiuixDialog {
         title: String = "转发语音",
         message: String = "正在载入好友和群聊..."
     ): DialogHandle {
-        return show(activity, onDismiss) { close ->
+        return show(activity, onDismiss) { close, closeWithResult ->
             WindowDialog(
                 show = true,
                 title = title,
@@ -346,7 +345,7 @@ object VoiceForwardMiuixDialog {
         singleSelection: Boolean = false,
         showClearSelectionAction: Boolean = false
     ): DialogHandle {
-        return show(activity, onDismiss) { close ->
+        return show(activity, onDismiss) { close, closeWithResult ->
             WindowDialog(
                 show = true,
                 title = title,
@@ -514,8 +513,7 @@ object VoiceForwardMiuixDialog {
                                     if (selectedIds.isEmpty() && !allowEmpty) return@sendClick
                                     val selected = contacts.filter { selectedIds.contains(it.id) }
                                     onConfirmRequest?.invoke()
-                                    close()
-                                    postAfterDialogClose(activity) { onConfirm(selected) }
+                                    closeWithResult { onConfirm(selected) }
                                 },
                                 modifier = Modifier.weight(1f),
                                 primary = selectedIds.isNotEmpty() || allowEmpty
@@ -538,7 +536,7 @@ object VoiceForwardMiuixDialog {
         searchable: Boolean = false,
         searchPlaceholder: String = "搜索"
     ): DialogHandle {
-        return show(activity, onDismiss) { close ->
+        return show(activity, onDismiss) { close, closeWithResult ->
             PositionedWindowDialog(
                 show = true,
                 title = title,
@@ -589,8 +587,7 @@ object VoiceForwardMiuixDialog {
                                         val index = indexed.index
                                         val choice = indexed.value
                                         ModeRow(choice.first, choice.second) {
-                                            close()
-                                            postAfterDialogClose(activity) { onSelected(index) }
+                                            closeWithResult { onSelected(index) }
                                         }
                                     }
                                 }
@@ -616,7 +613,7 @@ object VoiceForwardMiuixDialog {
         onDismiss: () -> Unit,
         position: DialogPosition = DialogPosition.BOTTOM
     ): DialogHandle {
-        return show(activity, onDismiss) { close ->
+        return show(activity, onDismiss) { close, closeWithResult ->
             PositionedWindowDialog(
                 show = true,
                 title = title,
@@ -634,8 +631,7 @@ object VoiceForwardMiuixDialog {
                         }
                         choices.forEachIndexed { index, choice ->
                             ModeRow(choice.first, choice.second) {
-                                close()
-                                postAfterDialogClose(activity) { onSelected(index) }
+                                closeWithResult { onSelected(index) }
                             }
                         }
                         TextButton(
@@ -660,7 +656,7 @@ object VoiceForwardMiuixDialog {
         onDismiss: () -> Unit,
         position: DialogPosition = DialogPosition.BOTTOM
     ): DialogHandle {
-        return show(activity, onDismiss) { close ->
+        return show(activity, onDismiss) { close, closeWithResult ->
             PositionedWindowDialog(
                 show = true,
                 title = title,
@@ -712,8 +708,7 @@ object VoiceForwardMiuixDialog {
                                 onClick = confirm@ {
                                     if (selected.isEmpty() && !allowEmpty) return@confirm
                                     val result = selected
-                                    close()
-                                    postAfterDialogClose(activity) { onConfirm(result) }
+                                    closeWithResult { onConfirm(result) }
                                 },
                                 modifier = Modifier.weight(1f),
                                 primary = selected.isNotEmpty() || allowEmpty
@@ -738,7 +733,7 @@ object VoiceForwardMiuixDialog {
         onDismiss: () -> Unit,
         position: DialogPosition = DialogPosition.BOTTOM
     ): DialogHandle {
-        return show(activity, onDismiss) { close ->
+        return show(activity, onDismiss) { close, closeWithResult ->
             PositionedWindowDialog(
                 show = true,
                 title = title,
@@ -829,8 +824,7 @@ object VoiceForwardMiuixDialog {
                                         error = "内容不能为空"
                                         return@confirm
                                     }
-                                    close()
-                                    postAfterDialogClose(activity) { onConfirm(text) }
+                                    closeWithResult { onConfirm(text) }
                                 },
                                 modifier = Modifier.weight(1f),
                                 primary = value.text.isNotBlank() || allowEmpty
@@ -851,7 +845,7 @@ object VoiceForwardMiuixDialog {
         onConfirm: (Int) -> Unit,
         onDismiss: () -> Unit
     ): DialogHandle {
-        return show(activity, onDismiss) { close ->
+        return show(activity, onDismiss) { close, closeWithResult ->
             WindowDialog(
                 show = true,
                 title = title,
@@ -944,8 +938,7 @@ object VoiceForwardMiuixDialog {
                                         error = maxValue?.let { "请输入 $minValue-$it" }
                                             ?: "请输入不小于 $minValue 的整数"
                                     } else {
-                                        close()
-                                        postAfterDialogClose(activity) { onConfirm(number!!) }
+                                        closeWithResult { onConfirm(number!!) }
                                     }
                                 },
                                 modifier = Modifier.weight(1f),
@@ -965,7 +958,7 @@ object VoiceForwardMiuixDialog {
         onConfirm: (Long) -> Unit,
         onDismiss: () -> Unit
     ): DialogHandle {
-        return show(activity, onDismiss) { close ->
+        return show(activity, onDismiss) { close, closeWithResult ->
             WindowDialog(
                 show = true,
                 title = title,
@@ -1036,8 +1029,7 @@ object VoiceForwardMiuixDialog {
                                 text = "确定",
                                 onClick = {
                                     pickedTime?.let {
-                                        close()
-                                        postAfterDialogClose(activity) { onConfirm(it) }
+                                        closeWithResult { onConfirm(it) }
                                     }
                                 },
                                 modifier = Modifier.weight(1f),
@@ -1124,7 +1116,7 @@ object VoiceForwardMiuixDialog {
         onSeparate: () -> Unit,
         onDismiss: () -> Unit
     ): DialogHandle {
-        return show(activity, onDismiss) { close ->
+        return show(activity, onDismiss) { close, closeWithResult ->
             WindowDialog(
                 show = true,
                 title = "转发语音",
@@ -1165,7 +1157,7 @@ object VoiceForwardMiuixDialog {
         onConfirm: () -> Unit,
         onDismiss: () -> Unit
     ): DialogHandle {
-        return show(activity, onDismiss) { close ->
+        return show(activity, onDismiss) { close, closeWithResult ->
             WindowDialog(
                 show = true,
                 title = "发送收藏语音",
@@ -1240,7 +1232,7 @@ object VoiceForwardMiuixDialog {
         preparePreview: () -> String?,
         onDismiss: () -> Unit
     ): DialogHandle {
-        return show(activity, onDismiss) { close ->
+        return show(activity, onDismiss) { close, closeWithResult ->
             WindowDialog(
                 show = true,
                 title = "语音消息预览",
@@ -1965,7 +1957,7 @@ object VoiceForwardMiuixDialog {
     private fun show(
         activity: Activity,
         onDismiss: () -> Unit,
-        content: @Composable (() -> Unit) -> Unit
+        content: @Composable (close: () -> Unit, closeWithResult: (() -> Unit) -> Unit) -> Unit
     ): DialogHandle {
         val decor = activity.window?.decorView as? ViewGroup ?: return EmptyHandle
         val owner = DialogComposeOwner()
@@ -1984,14 +1976,19 @@ object VoiceForwardMiuixDialog {
         owner.install(root)
         owner.attach()
         lateinit var compose: ComposeView
-        val closeDialog = close@{
-            if (!closed.compareAndSet(false, true)) return@close
+        val closeDialog: ((() -> Unit)?) -> Unit = closeDialog@{ resultAction ->
+            if (!closed.compareAndSet(false, true)) return@closeDialog
             val cleanup = {
                 runCatching { compose.disposeComposition() }
                 runCatching { (root.parent as? ViewGroup)?.removeView(root) }
                 runCatching { owner.clear(root) }
                 runCatching { owner.clear(decor) }
                 runCatching { owner.destroy() }
+                if (resultAction != null && !activity.isFinishing && !activity.isDestroyed) {
+                    runCatching { resultAction() }.onFailure { error ->
+                        h.Hchat.utils.HLog.e("[Hchat] 弹窗结果回调失败: ${error.message}", error)
+                    }
+                }
                 runCatching { onDismiss() }
                 Unit
             }
@@ -2001,13 +1998,15 @@ object VoiceForwardMiuixDialog {
                 activity.runOnUiThread { cleanup() }
             }
         }
+        val close: () -> Unit = { closeDialog(null) }
+        val closeWithResult: (() -> Unit) -> Unit = { action -> closeDialog(action) }
         compose = ComposeView(activity).apply {
             owner.install(this)
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
             setContent {
                 CompositionLocalProvider(LocalNavigationEventDispatcherOwner provides owner) {
                     DialogTheme(activity) {
-                        content(closeDialog)
+                        content(close, closeWithResult)
                     }
                 }
             }
@@ -2022,15 +2021,8 @@ object VoiceForwardMiuixDialog {
         decor.addView(root)
         root.requestFocus()
         return object : DialogHandle {
-            override fun close() = closeDialog()
+            override fun close() = close(null)
             override fun isShowing(): Boolean = !closed.get()
-        }
-    }
-
-    private fun postAfterDialogClose(activity: Activity, action: () -> Unit) {
-        val decor = activity.window?.decorView ?: return
-        decor.postOnAnimation {
-            if (!activity.isFinishing && !activity.isDestroyed) action()
         }
     }
 
