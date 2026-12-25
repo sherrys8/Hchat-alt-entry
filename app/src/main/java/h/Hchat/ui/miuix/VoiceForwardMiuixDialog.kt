@@ -2021,7 +2021,7 @@ object VoiceForwardMiuixDialog {
         decor.addView(root)
         root.requestFocus()
         return object : DialogHandle {
-            override fun close() = close(null)
+            override fun close() = closeDialog(null)
             override fun isShowing(): Boolean = !closed.get()
         }
     }
