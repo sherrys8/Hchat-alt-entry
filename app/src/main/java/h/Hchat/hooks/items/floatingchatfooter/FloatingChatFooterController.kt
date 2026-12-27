@@ -1307,10 +1307,12 @@ internal class FloatingChatFooterController(
     }
 
     /**
-     * Bottom gap the footer must keep, including the system gesture safe area. In gesture-nav
-     * hidden mode the navigation bar inset collapses to ~0 while the gesture handle is still
-     * reported through mandatorySystemGestures. Only the part not already excluded by the
-     * footer's parent is added, so non-edge-to-edge containers are not double-lifted.
+     * Bottom gap the footer must keep. In gesture-nav hidden mode the system reports the whole
+     * 32dp mandatory gesture strip as inset, which lifts the floating bar far too high; only the
+     * real navigation bar (0..1px when hidden) needs to be cleared, and the visual spacing comes
+     * from the user's bottomMargin (8dp default, matching the compact reference bar). Only the
+     * part not already excluded by the footer's parent is added, so non-edge-to-edge containers
+     * are not double-lifted.
      */
     private fun wcsEffectiveBottomGapPx(
         refs: ChatFooterViewRefs,
@@ -1338,16 +1340,14 @@ internal class FloatingChatFooterController(
     }
 
     /**
-     * Bottom inset the footer must stay clear of: in gesture-nav mode the navigation bar inset
-     * can collapse to ~0 while the gesture area (handle strip) is still reported through
-     * mandatorySystemGestures, so take whichever is larger.
+     * Only the navigation bar inset is honored here. mandatorySystemGestures is deliberately
+     * ignored: on gesture-nav devices it is a 32dp hot zone (much taller than the visible pill),
+     * and treating it as a hard inset pushed the footer too far up.
      */
     private fun currentWcsBottomSafeInset(view: View): Int {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return 0
         val insets = view.rootWindowInsets ?: return 0
-        val nav = insets.getInsets(WindowInsets.Type.navigationBars()).bottom
-        val gesture = insets.getInsets(WindowInsets.Type.mandatorySystemGestures()).bottom
-        return maxOf(nav, gesture).coerceAtLeast(0)
+        return insets.getInsets(WindowInsets.Type.navigationBars()).bottom.coerceAtLeast(0)
     }
 
     private fun applyWcsFooterLayout(
