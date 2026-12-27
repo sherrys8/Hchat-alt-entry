@@ -104,46 +104,37 @@ internal fun FloatingChatFooterMiuixPage(
                         InsetDivider()
                         SwitchRow(
                             checked = wcsCard,
-                            title = "WCS 悬浮卡片样式",
-                            summary = "整块圆角卡片：侧边距、底部间距与阴影，消息从卡片后方穿过；关闭后回到液态胶囊样式",
+                            title = "WCS 卡片样式",
+                            summary = "沿用 WCS 的圆角卡片观感与阴影，几何仍按当前底栏控件位置计算；关闭后回到原液态胶囊样式",
                             onCheckedChange = {
                                 wcsCard = it
                                 sp.edit().putBoolean(FloatingChatFooterSettings.KEY_WCS_CARD, it).apply()
                             }
                         )
-                        if (wcsCard) {
-                            InsetDivider()
-                            SwitchRow(
-                                checked = panelAbove,
-                                title = "面板显示在输入框上方",
-                                summary = "表情和工具面板从卡片上沿展开，与输入区连成同一张卡片",
-                                onCheckedChange = {
-                                    panelAbove = it
-                                    sp.edit().putBoolean(FloatingChatFooterSettings.KEY_PANEL_ABOVE, it).apply()
-                                }
-                            )
-                            InsetDivider()
-                            SwitchRow(
-                                checked = unifiedBar,
-                                title = "合并为整张卡片",
-                                summary = "开启后整条底栏连成一张卡片，关闭后语音、输入框、表情/加号分开显示",
-                                onCheckedChange = {
-                                    unifiedBar = it
-                                    sp.edit().putBoolean(FloatingChatFooterSettings.KEY_UNIFIED_BAR, it).apply()
-                                }
-                            )
-                        } else {
-                            InsetDivider()
-                            SwitchRow(
-                                checked = unifiedBar,
-                                title = "合并为整条胶囊",
-                                summary = "开启后整排按钮连成一条，关闭后分开显示",
-                                onCheckedChange = {
-                                    unifiedBar = it
-                                    sp.edit().putBoolean(FloatingChatFooterSettings.KEY_UNIFIED_BAR, it).apply()
-                                }
-                            )
-                        }
+                        InsetDivider()
+                        SwitchRow(
+                            checked = unifiedBar,
+                            title = if (wcsCard) "合并为整张卡片" else "合并为整条胶囊",
+                            summary = if (wcsCard) {
+                                "开启后整条底栏连成一张卡片，关闭后语音、输入框、表情/加号分开显示"
+                            } else {
+                                "开启后整排按钮连成一条，关闭后分开显示"
+                            },
+                            onCheckedChange = {
+                                unifiedBar = it
+                                sp.edit().putBoolean(FloatingChatFooterSettings.KEY_UNIFIED_BAR, it).apply()
+                            }
+                        )
+                        InsetDivider()
+                        SwitchRow(
+                            checked = panelAbove,
+                            title = "面板显示在输入框上方",
+                            summary = "表情和工具面板从输入框上沿展开，与底栏共用同一套卡片；钩子不可用时自动回退到下方",
+                            onCheckedChange = {
+                                panelAbove = it
+                                sp.edit().putBoolean(FloatingChatFooterSettings.KEY_PANEL_ABOVE, it).apply()
+                            }
+                        )
                     }
                     InsetDivider()
                     SwitchRow(
