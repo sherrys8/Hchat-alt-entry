@@ -1,13 +1,29 @@
 package h.Hchat.hooks.items.messagebubble
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
 import android.graphics.Rect
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.DrawableContainer
+import android.graphics.drawable.DrawableWrapper
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
+import android.graphics.drawable.NinePatchDrawable
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ImageView
 import android.widget.TextView
 import de.robv.android.xposed.XC_MethodHook
 import h.Hchat.R
@@ -20,10 +36,14 @@ import h.Hchat.hooks.core.FeatureContext
 import h.Hchat.hooks.core.HookRegistry
 import h.Hchat.hooks.items.messagetextcolor.MessageTextColorSettings
 import h.Hchat.preferences.HchatStorage
+import h.Hchat.ui.miuix.liquid.LiquidGlassCardDrawable
+import h.Hchat.ui.miuix.liquid.LiquidGlassCardStyle
 import h.Hchat.utils.HLog
+import kotlin.math.roundToInt
 import h.Hchat.utils.KavaReflector
 import org.luckypray.dexkit.query.FindMethod
 import org.luckypray.dexkit.query.matchers.MethodMatcher
+import java.lang.ref.WeakReference
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.util.ArrayDeque
@@ -70,7 +90,54 @@ private class MessageBubbleRenderer(
     private val holderWithoutMainContainerMethod = ConcurrentHashMap.newKeySet<Class<*>>()
     private val messageNestedFieldCache = ConcurrentHashMap<Class<*>, List<Field>>()
     private val nativeMessageClassCache = ConcurrentHashMap<Class<*>, Boolean>()
+    private val neatTextViewClassCache = ConcurrentHashMap<Class<*>, Boolean>()
     private val bindStates = ThreadLocal<ArrayDeque<BindState>>()
+    private val savedRowVerticalPaddings = Collections.synchronizedMap(WeakHashMap<View, Pair<Int, Int>>())
+    private val activeLiquidBubbleViews = Collections.synchronizedMap(WeakHashMap<View, WeakReference<View>>())
+    private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile private var cachedConfigSnapshot: BubbleConfigSnapshot = readConfigSnapshot()
+    @Volatile private var cachedCustomTextColorEnabled: Boolean = textColorPrefs.getBoolean(
+        MessageTextColorSettings.KEY_ENABLE,
+        MessageTextColorSettings.DEFAULT_ENABLE
+    )
+    private val textColorPrefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == null || key == MessageTextColorSettings.KEY_ENABLE) {
+            cachedCustomTextColorEnabled = textColorPrefs.getBoolean(
+                MessageTextColorSettings.KEY_ENABLE,
+                MessageTextColorSettings.DEFAULT_ENABLE
+            )
+        }
+    }
+    private val liquidPrefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        cachedConfigSnapshot = readConfigSnapshot()
+        if (key != null && key.startsWith("message_bubble_liquid_")) {
+            val snap = cachedConfigSnapshot
+            mainHandler.post {
+                val entries = synchronized(activeLiquidBubbleViews) { activeLiquidBubbleViews.entries.toList() }
+                val verticalPadDp = snap.liquidVerticalPadding
+                val verticalGapDp = snap.liquidVerticalGap
+                val touchedRoots = HashSet<View>()
+                entries.forEach { (v, rootRef) ->
+                    if (v.isAttachedToWindow && v.background is LiquidGlassCardDrawable) {
+                        if (key == MessageBubbleSettings.KEY_LIQUID_VERTICAL_PADDING) {
+                            val st = v.getTag(R.id.hchat_message_bubble_original) as? OriginalState
+                            if (st != null) {
+                                applyLiquidBubblePadding(v, st, v.resources.displayMetrics.density, verticalPadDp)
+                                v.requestLayout()
+                            }
+                        }
+                        if (key == MessageBubbleSettings.KEY_LIQUID_VERTICAL_GAP) {
+                            val r = rootRef.get()
+                            if (r != null && r.isAttachedToWindow && touchedRoots.add(r)) {
+                                applyRowVerticalGap(r, verticalGapDp, r.resources.displayMetrics.density)
+                            }
+                        }
+                        v.invalidate()
+                    }
+                }
+            }
+        }
+    }
     private val bubbleViewIds by lazy {
         BUBBLE_VIEW_RESOURCES.associateWith { name ->
             context.hostContext().resources.getIdentifier(name, "id", HOST_PACKAGE)
@@ -81,11 +148,11 @@ private class MessageBubbleRenderer(
     @Synchronized
     fun install(): Boolean {
         if (adapterBindInstalled) return true
-        if (prefs.getBoolean(MessageBubbleSettings.KEY_ENABLE, MessageBubbleSettings.DEFAULT_ENABLE)) {
-            val useDarkAssets = isDarkMode(context.hostContext()) && prefs.getBoolean(
-                MessageBubbleSettings.KEY_SEPARATE_DARK_MODE,
-                MessageBubbleSettings.DEFAULT_SEPARATE_DARK_MODE
-            )
+        prefs.registerOnSharedPreferenceChangeListener(liquidPrefListener)
+        textColorPrefs.registerOnSharedPreferenceChangeListener(textColorPrefListener)
+        cachedConfigSnapshot = readConfigSnapshot()
+        if (cachedConfigSnapshot.imageEnabled) {
+            val useDarkAssets = isDarkMode(context.hostContext()) && cachedConfigSnapshot.separateDarkMode
             MessageBubbleStore.preload(context.hostContext(), useDarkAssets)
         }
         if (bubbleViewIds.isEmpty()) {
@@ -135,10 +202,18 @@ private class MessageBubbleRenderer(
             is Collection<*> -> bound.filterIsInstance<View>().forEach(::restoreOriginal)
         }
         root.setTag(R.id.hchat_message_bubble_target, null)
+        savedRowVerticalPaddings.remove(root)?.let { (origTop, origBottom) ->
+            if (root.paddingTop != origTop || root.paddingBottom != origBottom) {
+                root.setPadding(root.paddingLeft, origTop, root.paddingRight, origBottom)
+            }
+        }
     }
 
     private fun applyBubble(args: Array<Any?>?, state: BindState) {
         val root = state.root ?: return
+        val cfg = cachedConfigSnapshot
+        if (!cfg.liquidEnabled && !cfg.imageEnabled) return
+
         val message = resolveNativeMessageFromArgs(args)
         val messageType = message?.let {
             parseInt(readMessageValue(it, "getType", "field_type", "type"))
@@ -150,14 +225,16 @@ private class MessageBubbleRenderer(
         val isGroupSolitaireMessage = isGroupSolitaireMessage(messageType, messageContent)
         val isSystemMessage = messageType?.let(::isSystemBubbleMessageType) == true
         val isPatMessage = messageType != null && messageType in PAT_MESSAGE_TYPES
-        if (!isSupportedBubbleMessage(
-                messageType,
-                messageContent,
-                isQuoteMessage,
-                isGroupSolitaireMessage,
-                isSystemMessage
-            )
-        ) {
+        val isStandardSupported = isSupportedBubbleMessage(
+            messageType,
+            messageContent,
+            isQuoteMessage,
+            isGroupSolitaireMessage,
+            isSystemMessage
+        )
+        val isLiquidAppCard = !isStandardSupported && cfg.liquidEnabled &&
+            isLiquidAppCardMessage(messageType, messageContent)
+        if (!isStandardSupported && !isLiquidAppCard) {
             return
         }
         val targets = resolveBubbleTargets(
@@ -168,19 +245,70 @@ private class MessageBubbleRenderer(
             isGroupSolitaireMessage,
             isSystemMessage,
             isPatMessage,
+            isLiquidAppCard,
             messageContent
         )
         if (targets.isEmpty()) return
-        if (!prefs.getBoolean(MessageBubbleSettings.KEY_ENABLE, MessageBubbleSettings.DEFAULT_ENABLE)) return
 
         val messageOutgoing = message?.let {
             parseInt(readMessageValue(it, "getIsSend", "field_isSend", "isSend"))?.let { value -> value != 0 }
         }
         val darkMode = isDarkMode(root.context)
-        val separateDark = prefs.getBoolean(
-            MessageBubbleSettings.KEY_SEPARATE_DARK_MODE,
-            MessageBubbleSettings.DEFAULT_SEPARATE_DARK_MODE
-        )
+        if (cfg.liquidEnabled) {
+            val customLiquidColor = cfg.customLiquidTextColor
+            val customTextColorActive = cachedCustomTextColorEnabled
+            val liquidBubbleKind = resolveBubbleKind(messageType, messageContent)
+            val isRedPacketBubble = liquidBubbleKind == MessageBubbleKind.RED_PACKET
+            val isTransferBubble = liquidBubbleKind == MessageBubbleKind.TRANSFER
+            val isPaymentBubble = isRedPacketBubble || isTransferBubble
+            val effectiveTextColor = when {
+                customLiquidColor != null -> customLiquidColor
+                isPaymentBubble -> Color.rgb(25, 25, 25)
+                isLiquidAppCard -> if (darkMode) Color.rgb(242, 242, 247) else Color.rgb(25, 25, 25)
+                !customTextColorActive -> if (darkMode) Color.rgb(242, 242, 247) else Color.rgb(25, 25, 25)
+                else -> null
+            }
+            val associatedTextTargets = if (messageType?.let(WeChatMessageTypes::isVoice) == true) {
+                resolveVoiceTextTargets(root, state.nativeHolder)
+            } else {
+                emptyList()
+            }
+            val backdropSource = findChattingContentBackdrop(root)
+            val density = root.resources.displayMetrics.density
+            val style = if (darkMode) cfg.darkStyle else cfg.lightStyle
+            var associatedTextBound = false
+            val applied = ArrayList<View>(targets.size)
+            targets.forEach { target ->
+                val additionalTextTargets = if (!associatedTextBound) associatedTextTargets else emptyList()
+                applyLiquidDrawable(
+                    root = root,
+                    view = target,
+                    backdropSource = backdropSource,
+                    style = style,
+                    density = density,
+                    verticalPaddingDp = cfg.liquidVerticalPadding,
+                    targetTextColor = effectiveTextColor,
+                    forceTextColor = customLiquidColor != null || isPaymentBubble,
+                    includeTextWithBackground = isPaymentBubble,
+                    tintTransferIcons = isTransferBubble,
+                    clearInnerCardBackgrounds = isLiquidAppCard,
+                    additionalTextTargets = additionalTextTargets
+                )
+                if (additionalTextTargets.isNotEmpty()) associatedTextBound = true
+                applied += target
+            }
+            if (applied.isNotEmpty()) {
+                root.setTag(R.id.hchat_message_bubble_target, applied)
+                applyRowVerticalGap(root, cfg.liquidVerticalGap, density)
+                if (root is ViewGroup) {
+                    if (root.clipChildren) root.clipChildren = false
+                    if (root.clipToPadding) root.clipToPadding = false
+                }
+            }
+            return
+        }
+
+        val separateDark = cfg.separateDarkMode
         var kind = resolveBubbleKind(messageType, messageContent)
         val layoutDirection = if (kind == MessageBubbleKind.SYSTEM) {
             null
@@ -199,13 +327,11 @@ private class MessageBubbleRenderer(
         } else {
             messageOutgoing ?: layoutDirection ?: return
         }
-        val customTextColorActive = textColorPrefs.getBoolean(
-            MessageTextColorSettings.KEY_ENABLE,
-            MessageTextColorSettings.DEFAULT_ENABLE
-        ) && (messageType?.let(WeChatMessageTypes::isText) == true ||
-            messageType?.let(WeChatMessageTypes::isVoice) == true || isGroupSolitaireMessage ||
-            isQuoteMessage || isChatRecordMessage(messageType, messageContent) ||
-            (messageType != null && messageType in VOIP_MESSAGE_TYPES))
+        val customTextColorActive = cachedCustomTextColorEnabled &&
+            (messageType?.let(WeChatMessageTypes::isText) == true ||
+                messageType?.let(WeChatMessageTypes::isVoice) == true || isGroupSolitaireMessage ||
+                isQuoteMessage || isChatRecordMessage(messageType, messageContent) ||
+                (messageType != null && messageType in VOIP_MESSAGE_TYPES))
         val autoTextContrast = kind != MessageBubbleKind.GENERAL || !customTextColorActive
         val associatedTextTargets = if (messageType?.let(WeChatMessageTypes::isVoice) == true) {
             resolveVoiceTextTargets(root, state.nativeHolder)
@@ -333,6 +459,35 @@ private class MessageBubbleRenderer(
         )
     }
 
+    private fun isLiquidAppCardMessage(messageType: Int?, messageContent: String): Boolean {
+        if (messageType == null) return false
+        if (WeChatMessageTypes.isImage(messageType) ||
+            WeChatMessageTypes.isVideo(messageType) ||
+            WeChatMessageTypes.isEmoji(messageType) ||
+            WeChatMessageTypes.isVideoAccount(messageType)
+        ) {
+            return false
+        }
+        val isAppMessage = WeChatMessageTypes.isApp(messageType) ||
+            messageContent.contains("<appmsg", ignoreCase = true)
+        if (!isAppMessage) return false
+        val appSubType = APP_SUBTYPE_PATTERN.find(messageContent)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.toIntOrNull()
+        if (appSubType != null && appSubType in EXCLUDED_LIQUID_APP_CARD_SUBTYPES) {
+            return false
+        }
+        if (appSubType != null && appSubType in LIQUID_APP_CARD_SUBTYPES) {
+            return true
+        }
+        // Fallback for link/share/article/mini-program/card AppMsgs carrying a visible title.
+        return messageContent.contains("<title>", ignoreCase = true) &&
+            !messageContent.contains("<emoji", ignoreCase = true) &&
+            !messageContent.contains("<finderFeed", ignoreCase = true) &&
+            !messageContent.contains("<finderLive", ignoreCase = true)
+    }
+
     private fun resolveBubbleTargets(
         root: View,
         holder: Any?,
@@ -341,6 +496,7 @@ private class MessageBubbleRenderer(
         isGroupSolitaireMessage: Boolean,
         isSystemMessage: Boolean,
         isPatMessage: Boolean,
+        isLiquidAppCard: Boolean,
         messageContent: String
     ): List<View> {
         if (isQuoteMessage) {
@@ -357,9 +513,12 @@ private class MessageBubbleRenderer(
                     ?.let { return listOf(it) }
             }
         }
-        val clickArea = findHolderView(holder, "clickArea", holderClickAreaFieldCache)
-            ?.takeIf { isBubbleCandidate(it, root) }
+        val rawClickArea = findHolderView(holder, "clickArea", holderClickAreaFieldCache)
+        val clickArea = rawClickArea?.takeIf { isBubbleCandidate(it, root) }
         if (clickArea != null) return listOf(clickArea)
+        if (isLiquidAppCard && rawClickArea != null && isViewWithinRoot(rawClickArea, root)) {
+            findAppCardBackgroundTarget(rawClickArea, root)?.let { return listOf(it) }
+        }
 
         val holderViews = holderViewsById(holder)
         val specialized = LinkedHashSet<View>()
@@ -377,10 +536,35 @@ private class MessageBubbleRenderer(
             ?.let { return listOf(it) }
 
         val defaultId = bubbleViewIds[DEFAULT_BUBBLE_VIEW_RESOURCE] ?: return emptyList()
-        return root.findViewById<View>(defaultId)
-            ?.takeIf { isBubbleCandidate(it, root) }
-            ?.let(::listOf)
-            .orEmpty()
+        val defaultView = root.findViewById<View>(defaultId)
+        defaultView?.takeIf { isBubbleCandidate(it, root) }?.let { return listOf(it) }
+        if (isLiquidAppCard && defaultView != null && isViewWithinRoot(defaultView, root)) {
+            findAppCardBackgroundTarget(defaultView, root)?.let { return listOf(it) }
+        }
+        return emptyList()
+    }
+
+    private fun findAppCardBackgroundTarget(container: View, root: View): View? {
+        if (container.visibility != View.VISIBLE) return null
+        if (container.background != null && isViewWithinRoot(container, root)) {
+            return container
+        }
+        if (container is ViewGroup) {
+            for (i in 0 until container.childCount) {
+                val child = container.getChildAt(i)
+                if (child.visibility != View.VISIBLE) continue
+                if (child is ViewGroup && child.background != null && isViewWithinRoot(child, root)) {
+                    return child
+                }
+            }
+            for (i in 0 until container.childCount) {
+                val child = container.getChildAt(i)
+                if (child is ViewGroup && child.visibility == View.VISIBLE) {
+                    findAppCardBackgroundTarget(child, root)?.let { return it }
+                }
+            }
+        }
+        return null
     }
 
     private fun resolveSystemBubbleTargets(root: View, holder: Any?, isPatMessage: Boolean): List<View> {
@@ -666,11 +850,584 @@ private class MessageBubbleRenderer(
         view.invalidate()
     }
 
-    private fun collectTextTargets(root: View): List<TextTarget> {
+    private fun applyLiquidDrawable(
+        root: View,
+        view: View,
+        backdropSource: View?,
+        style: LiquidGlassCardStyle,
+        density: Float,
+        verticalPaddingDp: Int,
+        targetTextColor: Int?,
+        forceTextColor: Boolean,
+        includeTextWithBackground: Boolean,
+        tintTransferIcons: Boolean,
+        clearInnerCardBackgrounds: Boolean,
+        additionalTextTargets: List<TextTarget>
+    ) {
+        val textColorStates = targetTextColor?.let { color ->
+            val targets = LinkedHashMap<TextView, TextTarget>()
+            collectTextTargets(view, includeTextWithBackground).forEach { target ->
+                targets.putIfAbsent(target.textView, target)
+            }
+            additionalTextTargets.forEach { target -> targets.putIfAbsent(target.textView, target) }
+            targets.values.mapNotNull { target ->
+                if (forceTextColor) {
+                    TextColorState(
+                        target = target,
+                        textColors = target.textView.textColors,
+                        linkTextColors = target.textView.linkTextColors,
+                        changeTextColor = true,
+                        changeLinkColor = false,
+                        appliedColor = color,
+                        originalAlpha = if (includeTextWithBackground && target.textView.alpha < 0.99f) {
+                            target.textView.alpha
+                        } else {
+                            null
+                        }
+                    )
+                } else {
+                    createTextColorState(target, color)
+                }
+            }
+        }.orEmpty()
+
+        val iconTintStates = if (tintTransferIcons && targetTextColor != null) {
+            collectTransferIconTargets(view, density).map { imageView ->
+                ImageColorFilterState(
+                    imageView = imageView,
+                    originalColorFilter = imageView.colorFilter,
+                    originalAlpha = if (imageView.alpha < 0.99f) imageView.alpha else null
+                )
+            }
+        } else {
+            emptyList()
+        }
+
+        val clearedInnerBgs = ArrayList<InnerBgState>(6)
+        val clearedInnerFgs = ArrayList<InnerFgState>(2)
+        val clearedCardStates = ArrayList<CardViewBgState>(2)
+        val hiddenBgImages = ArrayList<HiddenViewState>(2)
+        val clearedCustomColorFields = ArrayList<CustomColorFieldState>(4)
+        if (clearInnerCardBackgrounds && view is ViewGroup) {
+            clearInnerAppCardBackgrounds(
+                container = view,
+                isDark = style.isDark,
+                density = density,
+                outBgs = clearedInnerBgs,
+                outFgs = clearedInnerFgs,
+                outCardViews = clearedCardStates,
+                outHiddenImages = hiddenBgImages,
+                outCustomFields = clearedCustomColorFields
+            )
+            if (view.clipChildren) view.clipChildren = false
+            if (view.clipToPadding) view.clipToPadding = false
+        }
+
+        val textBubbleId = bubbleViewIds[TEXT_BUBBLE_VIEW_RESOURCE]
+        val isTextBubble = textBubbleId != null && view.id == textBubbleId
+        val origMinHeight = view.minimumHeight
+        val origTextMinHeight = when {
+            !isTextBubble -> null
+            view is TextView -> view.minHeight
+            isMessageNeatTextView(view) -> KavaReflector.invokeMethod(view, "getMinHeight") as? Int
+            else -> null
+        }
+
+        val state = OriginalState(
+            background = view.background,
+            paddingLeft = view.paddingLeft,
+            paddingTop = view.paddingTop,
+            paddingRight = view.paddingRight,
+            paddingBottom = view.paddingBottom,
+            textColorStates = textColorStates,
+            originalElevation = view.elevation,
+            originalMinimumHeight = if (isTextBubble) origMinHeight else null,
+            originalTextMinHeight = origTextMinHeight,
+            imageColorFilterStates = iconTintStates,
+            clearedInnerBackgrounds = clearedInnerBgs,
+            clearedInnerForegrounds = clearedInnerFgs,
+            clearedCardViewStates = clearedCardStates,
+            hiddenBgImages = hiddenBgImages,
+            clearedCustomColorFields = clearedCustomColorFields
+        )
+        view.setTag(R.id.hchat_message_bubble_original, state)
+        if (view.elevation != 0f) view.elevation = 0f
+        if (isTextBubble) {
+            if (view.minimumHeight != 0) view.minimumHeight = 0
+            if (view is TextView) {
+                if (view.minHeight != 0) view.minHeight = 0
+            } else if (isMessageNeatTextView(view)) {
+                KavaReflector.invokeMethod(view, "setMinHeight", 0)
+            }
+        }
+        val viewContext = view.context
+        val liquidDrawable = LiquidGlassCardDrawable(
+            hostViewRef = WeakReference(view),
+            initialBackdropSourceRef = backdropSource?.let(::WeakReference),
+            initialStyle = style,
+            density = density,
+            styleProvider = { readCurrentLiquidStyle(viewContext) }
+        )
+        view.background = liquidDrawable
+        activeLiquidBubbleViews[view] = WeakReference(root)
+        applyLiquidBubblePadding(view, state, density, verticalPaddingDp, equalizeHorizontal = clearInnerCardBackgrounds)
+        if (clearInnerCardBackgrounds && view is ViewGroup) {
+            val recheckPass = Runnable {
+                if (view.isAttachedToWindow &&
+                    view.getTag(R.id.hchat_message_bubble_original) === state
+                ) {
+                    var changed = false
+                    if (view.background !== liquidDrawable) {
+                        view.background = liquidDrawable
+                        applyLiquidBubblePadding(view, state, density, verticalPaddingDp, equalizeHorizontal = true)
+                        changed = true
+                    }
+                    val beforeCount = state.clearedInnerBackgrounds.size +
+                        state.clearedInnerForegrounds.size +
+                        state.clearedCardViewStates.size +
+                        state.hiddenBgImages.size +
+                        state.clearedCustomColorFields.size
+                    clearInnerAppCardBackgrounds(
+                        container = view,
+                        isDark = style.isDark,
+                        density = density,
+                        outBgs = state.clearedInnerBackgrounds,
+                        outFgs = state.clearedInnerForegrounds,
+                        outCardViews = state.clearedCardViewStates,
+                        outHiddenImages = state.hiddenBgImages,
+                        outCustomFields = state.clearedCustomColorFields
+                    )
+                    val afterCount = state.clearedInnerBackgrounds.size +
+                        state.clearedInnerForegrounds.size +
+                        state.clearedCardViewStates.size +
+                        state.hiddenBgImages.size +
+                        state.clearedCustomColorFields.size
+                    if (changed || afterCount > beforeCount) {
+                        view.invalidate()
+                    }
+                }
+            }
+            view.post(recheckPass)
+            view.postDelayed(recheckPass, 120L)
+        }
+        targetTextColor?.let { color ->
+            textColorStates.forEach { textState -> applyTextContrast(textState, color) }
+            if (iconTintStates.isNotEmpty()) {
+                val filter = PorterDuffColorFilter(color, PorterDuff.Mode.SRC_IN)
+                iconTintStates.forEach { iconState ->
+                    iconState.imageView.colorFilter = filter
+                    if (iconState.originalAlpha != null) {
+                        iconState.imageView.alpha = 1f
+                    }
+                    iconState.imageView.invalidate()
+                }
+            }
+        }
+        view.invalidate()
+    }
+
+    private fun clearInnerAppCardBackgrounds(
+        container: ViewGroup,
+        isDark: Boolean,
+        density: Float,
+        outBgs: MutableList<InnerBgState>,
+        outFgs: MutableList<InnerFgState>,
+        outCardViews: MutableList<CardViewBgState>,
+        outHiddenImages: MutableList<HiddenViewState>,
+        outCustomFields: MutableList<CustomColorFieldState>
+    ) {
+        val smallBadgePx = (44f * density).roundToInt()
+        val maxDividerPx = (3f * density).roundToInt().coerceAtLeast(2)
+
+        fun isSmallBadge(v: View): Boolean {
+            val w = v.width.takeIf { it > 0 } ?: v.layoutParams?.width ?: 0
+            val h = v.height.takeIf { it > 0 } ?: v.layoutParams?.height ?: 0
+            return w in 1..smallBadgePx && h in 1..smallBadgePx
+        }
+
+        fun clearViewBg(v: View, forceAnyDrawable: Boolean) {
+            val bg = v.background ?: return
+            if (bg is LiquidGlassCardDrawable || isTransparentDrawable(bg)) return
+            if (!forceAnyDrawable && !isPlainCardBackgroundDrawable(bg, isDark, depth = 0)) return
+            if (outBgs.none { it.view === v }) {
+                outBgs += InnerBgState(
+                    view = v,
+                    background = bg,
+                    paddingLeft = v.paddingLeft,
+                    paddingTop = v.paddingTop,
+                    paddingRight = v.paddingRight,
+                    paddingBottom = v.paddingBottom
+                )
+            }
+            val pl = v.paddingLeft
+            val pt = v.paddingTop
+            val pr = v.paddingRight
+            val pb = v.paddingBottom
+            v.background = null
+            v.setPadding(pl, pt, pr, pb)
+        }
+
+        fun clearViewFg(v: View, forceAnyDrawable: Boolean) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+            val fg = v.foreground ?: return
+            if (isTransparentDrawable(fg)) return
+            if (!forceAnyDrawable && !isPlainCardBackgroundDrawable(fg, isDark, depth = 0)) return
+            if (outFgs.none { it.view === v }) {
+                outFgs += InnerFgState(view = v, foreground = fg)
+            }
+            v.foreground = null
+        }
+
+        fun isCardSurfaceColor(c: Int): Boolean {
+            if (Color.alpha(c) < 220) return false
+            val r = Color.red(c)
+            val g = Color.green(c)
+            val b = Color.blue(c)
+            val neutral = kotlin.math.abs(r - g) <= 18 && kotlin.math.abs(g - b) <= 18
+            return if (!isDark) neutral && r >= 235 else neutral && r in 16..58
+        }
+
+        fun clearCustomSelfDrawnCardColor(v: ViewGroup) {
+            val clsName = v.javaClass.name
+            if (clsName.startsWith("android.") || clsName.startsWith("androidx.")) return
+            var cls: Class<*>? = v.javaClass
+            var hops = 0
+            while (cls != null && cls != ViewGroup::class.java && cls != View::class.java && hops < 3) {
+                if (cls.name.startsWith("android.") || cls.name.startsWith("androidx.")) break
+                for (f in KavaReflector.declaredFields(cls)) {
+                    if (KavaReflector.isStatic(f)) continue
+                    val t = f.type
+                    if (t == Paint::class.java) {
+                        runCatching {
+                            f.isAccessible = true
+                            val p = f.get(v) as? Paint ?: return@runCatching
+                            val c = p.color
+                            if (c != Color.TRANSPARENT && isCardSurfaceColor(c)) {
+                                if (outCustomFields.none { it.view === v && it.paintRef === p }) {
+                                    outCustomFields += CustomColorFieldState(v, f, p, c)
+                                }
+                                p.color = Color.TRANSPARENT
+                            }
+                        }
+                    } else if (t == Integer.TYPE) {
+                        runCatching {
+                            f.isAccessible = true
+                            val c = f.getInt(v)
+                            if (c != Color.TRANSPARENT && isCardSurfaceColor(c)) {
+                                if (outCustomFields.none { it.view === v && it.field == f && it.paintRef == null }) {
+                                    outCustomFields += CustomColorFieldState(v, f, null, c)
+                                }
+                                f.setInt(v, Color.TRANSPARENT)
+                            }
+                        }
+                    }
+                }
+                cls = cls.superclass
+                hops++
+            }
+        }
+
+        fun clearCardViewIfNeeded(v: ViewGroup) {
+            val clsName = v.javaClass.name
+            if (!clsName.contains("CardView", ignoreCase = true)) return
+            val getBg = KavaReflector.findMethodRecursive(v.javaClass, "getCardBackgroundColor")
+            val setBgColor = KavaReflector.findMethodRecursive(v.javaClass, "setCardBackgroundColor", Integer.TYPE)
+            val setBgState = KavaReflector.findMethodRecursive(v.javaClass, "setCardBackgroundColor", ColorStateList::class.java)
+            val getElev = KavaReflector.findMethodRecursive(v.javaClass, "getCardElevation")
+            val setElev = KavaReflector.findMethodRecursive(v.javaClass, "setCardElevation", java.lang.Float.TYPE)
+            if (setBgColor == null && setBgState == null) return
+            val origBg = getBg?.let { runCatching { it.invoke(v) as? ColorStateList }.getOrNull() }
+            val origElev = getElev?.let { runCatching { it.invoke(v) as? Float }.getOrNull() }
+            if (outCardViews.none { it.view === v }) {
+                outCardViews += CardViewBgState(v, origBg, origElev)
+            }
+            runCatching {
+                when {
+                    setBgColor != null -> setBgColor.invoke(v, Color.TRANSPARENT)
+                    setBgState != null -> setBgState.invoke(v, ColorStateList.valueOf(Color.TRANSPARENT))
+                }
+                setElev?.invoke(v, 0f)
+            }
+        }
+
+        // Also clear self-drawn white background color on the container itself (if WeChat custom ViewGroup).
+        clearCustomSelfDrawnCardColor(container)
+
+        fun walk(v: View, depth: Int) {
+            if (depth > 7 || v.visibility != View.VISIBLE) return
+            if (v is TextView) {
+                if (!isSmallBadge(v)) {
+                    clearViewBg(v, forceAnyDrawable = false)
+                }
+                return
+            }
+            if (v is ImageView) {
+                // Keep cover thumbnails and source icons untouched; only strip large card backgrounds
+                // or full-card backdrop ImageViews covering >= 85% of the card.
+                if (!isSmallBadge(v) && (v.width <= 0 || container.width <= 0 || v.width >= container.width * 0.7f)) {
+                    clearViewBg(v, forceAnyDrawable = true)
+                    clearViewFg(v, forceAnyDrawable = true)
+                }
+                if (container.width > 0 && container.height > 0 &&
+                    v.width >= container.width * 0.85f &&
+                    v.height >= container.height * 0.85f &&
+                    v.drawable != null
+                ) {
+                    if (outHiddenImages.none { it.view === v }) {
+                        outHiddenImages += HiddenViewState(v, v.visibility)
+                    }
+                    v.visibility = View.INVISIBLE
+                }
+                return
+            }
+            if (v is ViewGroup) {
+                if (!isSmallBadge(v)) {
+                    clearCardViewIfNeeded(v)
+                    clearCustomSelfDrawnCardColor(v)
+                    // Inside a share/link card, wide ViewGroup containers never hold cover photos
+                    // (photos live on ImageView.drawable), so strip any opaque card background drawable
+                    // including obfuscated WeChat custom drawables / VectorDrawables / white BitmapDrawables.
+                    clearViewBg(v, forceAnyDrawable = true)
+                    clearViewFg(v, forceAnyDrawable = true)
+                    if (v.elevation != 0f) v.elevation = 0f
+                }
+                for (i in 0 until v.childCount) {
+                    walk(v.getChildAt(i), depth + 1)
+                }
+                return
+            }
+            // Plain non-group decorative background View (skip thin 1~2dp hairline dividers).
+            val isThinLine = v.height in 1..maxDividerPx && v.width > maxDividerPx * 4
+            if (!isThinLine && !isSmallBadge(v)) {
+                clearViewBg(v, forceAnyDrawable = true)
+                clearViewFg(v, forceAnyDrawable = true)
+            }
+        }
+
+        for (i in 0 until container.childCount) {
+            walk(container.getChildAt(i), 1)
+        }
+    }
+
+    private fun isTransparentDrawable(drawable: Drawable): Boolean =
+        drawable is ColorDrawable && Color.alpha(drawable.color) == 0
+
+    private fun isPlainCardBackgroundDrawable(drawable: Drawable, isDark: Boolean, depth: Int): Boolean {
+        if (depth > 4) return false
+        if (drawable is BitmapDrawable) return false
+        if (drawable is ColorDrawable) {
+            val c = drawable.color
+            if (Color.alpha(c) < 16) return false
+            val r = Color.red(c)
+            val g = Color.green(c)
+            val b = Color.blue(c)
+            val isNeutral = kotlin.math.abs(r - g) <= 22 && kotlin.math.abs(g - b) <= 22
+            return if (!isDark) {
+                isNeutral && r >= 210
+            } else {
+                isNeutral && r <= 72
+            }
+        }
+        if (drawable is NinePatchDrawable || drawable is GradientDrawable) {
+            return true
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && drawable is DrawableWrapper) {
+            val inner = drawable.drawable ?: return false
+            return isPlainCardBackgroundDrawable(inner, isDark, depth + 1)
+        }
+        if (drawable is DrawableContainer) {
+            val cur = drawable.current
+            return isPlainCardBackgroundDrawable(cur, isDark, depth + 1)
+        }
+        if (drawable is LayerDrawable) {
+            val count = drawable.numberOfLayers
+            if (count <= 0) return false
+            var matched = false
+            for (i in 0 until count) {
+                val layer = drawable.getDrawable(i) ?: continue
+                if (isTransparentDrawable(layer)) continue
+                if (!isPlainCardBackgroundDrawable(layer, isDark, depth + 1)) return false
+                matched = true
+            }
+            return matched
+        }
+        val clsName = drawable.javaClass.name
+        return clsName.contains("RoundRect", ignoreCase = true) ||
+            clsName.contains("MaterialShape", ignoreCase = true) ||
+            clsName.contains("PaintDrawable", ignoreCase = true) ||
+            clsName.contains("ShapeDrawable", ignoreCase = true) ||
+            clsName.contains("RippleDrawable", ignoreCase = true)
+    }
+
+    private fun applyLiquidBubblePadding(
+        view: View,
+        state: OriginalState,
+        density: Float,
+        verticalPaddingDp: Int,
+        equalizeHorizontal: Boolean = false
+    ) {
+        val shadowInsetPx = (LIQUID_BUBBLE_SHADOW_INSET_DP * density).roundToInt()
+        val textBubbleId = bubbleViewIds[TEXT_BUBBLE_VIEW_RESOURCE]
+        if (textBubbleId != null && view.id == textBubbleId) {
+            val left = (state.paddingLeft + state.paddingRight) / 2
+            val right = state.paddingLeft + state.paddingRight - left
+            val vertPx = (verticalPaddingDp * density).roundToInt()
+            view.setPadding(
+                left + shadowInsetPx,
+                vertPx + shadowInsetPx,
+                right + shadowInsetPx,
+                vertPx + shadowInsetPx
+            )
+        } else if (equalizeHorizontal) {
+            val avgH = (state.paddingLeft + state.paddingRight) / 2
+            view.setPadding(
+                avgH + shadowInsetPx,
+                state.paddingTop + shadowInsetPx,
+                avgH + shadowInsetPx,
+                state.paddingBottom + shadowInsetPx
+            )
+        } else {
+            view.setPadding(
+                state.paddingLeft + shadowInsetPx,
+                state.paddingTop + shadowInsetPx,
+                state.paddingRight + shadowInsetPx,
+                state.paddingBottom + shadowInsetPx
+            )
+        }
+    }
+
+    private fun applyRowVerticalGap(root: View, verticalGapDp: Int, density: Float) {
+        val orig = savedRowVerticalPaddings[root] ?: (root.paddingTop to root.paddingBottom).also {
+            savedRowVerticalPaddings[root] = it
+        }
+        // Compensate the extra transparent shadow margin added around the bubble (6dp vs baseline 3dp)
+        // so rows stay just as compact while giving the 8dp Gaussian outer shadow full breathing room.
+        val shadowCompPx = ((LIQUID_BUBBLE_SHADOW_INSET_DP - 3).coerceAtLeast(0) * density).roundToInt()
+        val gapPx = (verticalGapDp * density).roundToInt()
+        val topDelta = gapPx / 2 - shadowCompPx
+        val bottomDelta = gapPx - gapPx / 2 - shadowCompPx
+        val nextTop = (orig.first + topDelta).coerceAtLeast(0)
+        val nextBottom = (orig.second + bottomDelta).coerceAtLeast(0)
+        if (root.paddingTop != nextTop || root.paddingBottom != nextBottom) {
+            root.setPadding(root.paddingLeft, nextTop, root.paddingRight, nextBottom)
+        }
+    }
+
+    private fun readCurrentLiquidStyle(ctx: Context): LiquidGlassCardStyle {
+        val snap = cachedConfigSnapshot
+        return if (isDarkMode(ctx)) snap.darkStyle else snap.lightStyle
+    }
+
+    private fun readConfigSnapshot(): BubbleConfigSnapshot {
+        val liquidEnabled = prefs.getBoolean(
+            MessageBubbleSettings.KEY_LIQUID_ENABLE,
+            MessageBubbleSettings.DEFAULT_LIQUID_ENABLE
+        )
+        val imageEnabled = prefs.getBoolean(
+            MessageBubbleSettings.KEY_ENABLE,
+            MessageBubbleSettings.DEFAULT_ENABLE
+        )
+        val separateDarkMode = prefs.getBoolean(
+            MessageBubbleSettings.KEY_SEPARATE_DARK_MODE,
+            MessageBubbleSettings.DEFAULT_SEPARATE_DARK_MODE
+        )
+        val glassEnabled = prefs.getBoolean(
+            MessageBubbleSettings.KEY_LIQUID_GLASS,
+            MessageBubbleSettings.DEFAULT_LIQUID_GLASS
+        )
+        val cornerRadiusDp = MessageBubbleSettings.normalizeLiquidCornerRadius(
+            prefs.getInt(
+                MessageBubbleSettings.KEY_LIQUID_CORNER_RADIUS,
+                MessageBubbleSettings.DEFAULT_LIQUID_CORNER_RADIUS
+            )
+        )
+        val blurRadiusDp = MessageBubbleSettings.normalizeLiquidBlurRadius(
+            prefs.getInt(
+                MessageBubbleSettings.KEY_LIQUID_BLUR_RADIUS,
+                MessageBubbleSettings.DEFAULT_LIQUID_BLUR_RADIUS
+            )
+        )
+        val bgAlpha = MessageBubbleSettings.normalizeLiquidBgAlpha(
+            prefs.getInt(
+                MessageBubbleSettings.KEY_LIQUID_BG_ALPHA,
+                MessageBubbleSettings.DEFAULT_LIQUID_BG_ALPHA
+            )
+        )
+        val refractionDp = MessageBubbleSettings.normalizeLiquidRefraction(
+            prefs.getInt(
+                MessageBubbleSettings.KEY_LIQUID_REFRACTION,
+                MessageBubbleSettings.DEFAULT_LIQUID_REFRACTION
+            )
+        )
+        val dispersion = prefs.getBoolean(
+            MessageBubbleSettings.KEY_LIQUID_DISPERSION,
+            MessageBubbleSettings.DEFAULT_LIQUID_DISPERSION
+        )
+        val verticalGap = MessageBubbleSettings.normalizeLiquidVerticalGap(
+            prefs.getInt(
+                MessageBubbleSettings.KEY_LIQUID_VERTICAL_GAP,
+                MessageBubbleSettings.DEFAULT_LIQUID_VERTICAL_GAP
+            )
+        )
+        val verticalPadding = MessageBubbleSettings.normalizeLiquidVerticalPadding(
+            prefs.getInt(
+                MessageBubbleSettings.KEY_LIQUID_VERTICAL_PADDING,
+                MessageBubbleSettings.DEFAULT_LIQUID_VERTICAL_PADDING
+            )
+        )
+        val customTextColor = MessageBubbleSettings.parseLiquidTextColorOrNull(
+            prefs.getString(
+                MessageBubbleSettings.KEY_LIQUID_TEXT_COLOR,
+                MessageBubbleSettings.DEFAULT_LIQUID_TEXT_COLOR
+            )
+        )
+        val lightStyle = LiquidGlassCardStyle(
+            glassEnabled = glassEnabled,
+            cornerRadiusDp = cornerRadiusDp,
+            blurRadiusDp = blurRadiusDp,
+            bgAlpha = bgAlpha,
+            refractionDp = refractionDp,
+            dispersion = dispersion,
+            isDark = false,
+            insetLeftDp = LIQUID_BUBBLE_SHADOW_INSET_DP,
+            insetTopDp = LIQUID_BUBBLE_SHADOW_INSET_DP,
+            insetRightDp = LIQUID_BUBBLE_SHADOW_INSET_DP,
+            insetBottomDp = LIQUID_BUBBLE_SHADOW_INSET_DP
+        )
+        val darkStyle = lightStyle.copy(isDark = true)
+        return BubbleConfigSnapshot(
+            liquidEnabled = liquidEnabled,
+            imageEnabled = imageEnabled,
+            separateDarkMode = separateDarkMode,
+            liquidVerticalGap = verticalGap,
+            liquidVerticalPadding = verticalPadding,
+            customLiquidTextColor = customTextColor,
+            lightStyle = lightStyle,
+            darkStyle = darkStyle
+        )
+    }
+
+    private fun findChattingContentBackdrop(view: View): View? {
+        var cur: Any? = view.parent
+        var depth = 0
+        while (cur is View && depth < 20) {
+            if (cur.javaClass.name.endsWith("ChattingContent")) {
+                return cur
+            }
+            cur = cur.parent
+            depth++
+        }
+        return null
+    }
+
+    private fun collectTextTargets(
+        root: View,
+        includeWithBackground: Boolean = false
+    ): List<TextTarget> {
         val targets = LinkedHashMap<TextView, View>()
         fun collect(view: View) {
             val target = textTarget(view)
-            if (target != null && (view === root || view.background == null)) {
+            if (target != null && (includeWithBackground || view === root || view.background == null)) {
                 targets.putIfAbsent(target.textView, target.owner)
             }
             if (view is ViewGroup) {
@@ -679,6 +1436,26 @@ private class MessageBubbleRenderer(
         }
         collect(root)
         return targets.map { (textView, owner) -> TextTarget(owner, textView) }
+    }
+
+    private fun collectTransferIconTargets(root: View, density: Float): List<ImageView> {
+        val maxIconPx = (72f * density).roundToInt()
+        val icons = ArrayList<ImageView>()
+        fun collect(view: View) {
+            if (view is ImageView && view.drawable != null && view.visibility == View.VISIBLE) {
+                val w = view.width.takeIf { it > 0 } ?: view.layoutParams?.width ?: 0
+                val h = view.height.takeIf { it > 0 } ?: view.layoutParams?.height ?: 0
+                val isIconSized = (w <= 0 || w <= maxIconPx) && (h <= 0 || h <= maxIconPx)
+                if (isIconSized) {
+                    icons += view
+                }
+            }
+            if (view is ViewGroup) {
+                for (index in 0 until view.childCount) collect(view.getChildAt(index))
+            }
+        }
+        collect(root)
+        return icons
     }
 
     private fun textTarget(view: View): TextTarget? {
@@ -714,6 +1491,10 @@ private class MessageBubbleRenderer(
         val target = state.target
         if (state.changeTextColor) setTargetTextColor(target, color)
         if (state.changeLinkColor) target.textView.setLinkTextColor(color)
+        if (state.originalAlpha != null) {
+            target.textView.alpha = 1f
+            if (target.owner !== target.textView) target.owner.alpha = 1f
+        }
         target.textView.invalidate()
         target.owner.invalidate()
     }
@@ -737,6 +1518,10 @@ private class MessageBubbleRenderer(
         ) {
             target.textView.setLinkTextColor(state.linkTextColors)
         }
+        if (state.originalAlpha != null) {
+            target.textView.alpha = state.originalAlpha
+            if (target.owner !== target.textView) target.owner.alpha = state.originalAlpha
+        }
         target.textView.invalidate()
         target.owner.invalidate()
     }
@@ -749,22 +1534,27 @@ private class MessageBubbleRenderer(
     }
 
     private fun isMessageNeatTextView(view: View): Boolean {
-        var current: Class<*>? = view.javaClass
+        val clazz = view.javaClass
+        neatTextViewClassCache[clazz]?.let { return it }
+        var current: Class<*>? = clazz
+        var matched = false
         while (current != null && current != Any::class.java) {
             val name = current.name
             if (name == "com.tencent.mm.ui.widget.MMNeat7extView" ||
                 name == "com.tencent.neattextview.textview.view.NeatTextView" ||
                 name.contains("NeatTextView")
             ) {
-                return true
+                matched = true
+                break
             }
             current = current.superclass
         }
-        return false
+        neatTextViewClassCache.putIfAbsent(clazz, matched)
+        return matched
     }
 
     private fun hasInsufficientContrast(textColor: Int, recommendedColor: Int): Boolean {
-        val backgroundColor = if (recommendedColor == Color.BLACK) Color.WHITE else Color.BLACK
+        val backgroundColor = if (relativeLuminance(recommendedColor) < 0.5) Color.WHITE else Color.BLACK
         val opaqueTextColor = compositeOver(textColor, backgroundColor)
         val lighter = maxOf(relativeLuminance(opaqueTextColor), relativeLuminance(backgroundColor))
         val darker = minOf(relativeLuminance(opaqueTextColor), relativeLuminance(backgroundColor))
@@ -796,10 +1586,71 @@ private class MessageBubbleRenderer(
     }
 
     private fun restoreOriginal(view: View) {
+        activeLiquidBubbleViews.remove(view)
         val state = view.getTag(R.id.hchat_message_bubble_original) as? OriginalState ?: return
+        if (state.originalElevation != null && view.elevation != state.originalElevation) {
+            view.elevation = state.originalElevation
+        }
+        if (state.originalMinimumHeight != null && view.minimumHeight != state.originalMinimumHeight) {
+            view.minimumHeight = state.originalMinimumHeight
+        }
+        if (state.originalTextMinHeight != null) {
+            if (view is TextView) {
+                view.minHeight = state.originalTextMinHeight
+            } else if (isMessageNeatTextView(view)) {
+                KavaReflector.invokeMethod(view, "setMinHeight", state.originalTextMinHeight)
+            }
+        }
         view.background = state.background
         view.setPadding(state.paddingLeft, state.paddingTop, state.paddingRight, state.paddingBottom)
         state.textColorStates.forEach(::restoreTextColor)
+        state.imageColorFilterStates.forEach { iconState ->
+            iconState.imageView.colorFilter = iconState.originalColorFilter
+            if (iconState.originalAlpha != null) {
+                iconState.imageView.alpha = iconState.originalAlpha
+            }
+            iconState.imageView.invalidate()
+        }
+        state.clearedInnerBackgrounds.forEach { inner ->
+            inner.view.background = inner.background
+            inner.view.setPadding(inner.paddingLeft, inner.paddingTop, inner.paddingRight, inner.paddingBottom)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            state.clearedInnerForegrounds.forEach { inner ->
+                inner.view.foreground = inner.foreground
+            }
+        }
+        state.clearedCardViewStates.forEach { card ->
+            runCatching {
+                if (card.cardBackgroundColor != null) {
+                    KavaReflector.findMethodRecursive(
+                        card.view.javaClass,
+                        "setCardBackgroundColor",
+                        ColorStateList::class.java
+                    )?.invoke(card.view, card.cardBackgroundColor)
+                }
+                if (card.cardElevation != null) {
+                    KavaReflector.findMethodRecursive(
+                        card.view.javaClass,
+                        "setCardElevation",
+                        java.lang.Float.TYPE
+                    )?.invoke(card.view, card.cardElevation)
+                }
+            }
+        }
+        state.hiddenBgImages.forEach { hidden ->
+            hidden.view.visibility = hidden.visibility
+        }
+        state.clearedCustomColorFields.forEach { cf ->
+            runCatching {
+                if (cf.paintRef != null) {
+                    cf.paintRef.color = cf.originalColor
+                } else {
+                    cf.field.isAccessible = true
+                    cf.field.setInt(cf.view, cf.originalColor)
+                }
+            }
+        }
         view.setTag(R.id.hchat_message_bubble_original, null)
         view.invalidate()
     }
@@ -966,13 +1817,71 @@ private class MessageBubbleRenderer(
             Configuration.UI_MODE_NIGHT_YES
     }
 
+    private data class BubbleConfigSnapshot(
+        val liquidEnabled: Boolean,
+        val imageEnabled: Boolean,
+        val separateDarkMode: Boolean,
+        val liquidVerticalGap: Int,
+        val liquidVerticalPadding: Int,
+        val customLiquidTextColor: Int?,
+        val lightStyle: LiquidGlassCardStyle,
+        val darkStyle: LiquidGlassCardStyle
+    )
+
+    private data class InnerBgState(
+        val view: View,
+        val background: Drawable?,
+        val paddingLeft: Int,
+        val paddingTop: Int,
+        val paddingRight: Int,
+        val paddingBottom: Int
+    )
+
+    private data class InnerFgState(
+        val view: View,
+        val foreground: Drawable?
+    )
+
+    private data class CardViewBgState(
+        val view: ViewGroup,
+        val cardBackgroundColor: ColorStateList?,
+        val cardElevation: Float?
+    )
+
+    private data class HiddenViewState(
+        val view: View,
+        val visibility: Int
+    )
+
+    private data class CustomColorFieldState(
+        val view: ViewGroup,
+        val field: Field,
+        val paintRef: Paint?,
+        val originalColor: Int
+    )
+
     private data class OriginalState(
         val background: Drawable?,
         val paddingLeft: Int,
         val paddingTop: Int,
         val paddingRight: Int,
         val paddingBottom: Int,
-        val textColorStates: List<TextColorState>
+        val textColorStates: List<TextColorState>,
+        val originalElevation: Float? = null,
+        val originalMinimumHeight: Int? = null,
+        val originalTextMinHeight: Int? = null,
+        val imageColorFilterStates: List<ImageColorFilterState> = emptyList(),
+        val clearedInnerBackgrounds: MutableList<InnerBgState> = ArrayList(),
+        val clearedInnerForegrounds: MutableList<InnerFgState> = ArrayList(),
+        val clearedCardViewStates: MutableList<CardViewBgState> = ArrayList(),
+        val hiddenBgImages: MutableList<HiddenViewState> = ArrayList(),
+        val clearedCustomColorFields: MutableList<CustomColorFieldState> = ArrayList()
+    )
+
+    private data class ImageColorFilterState(
+        val imageView: ImageView,
+        val originalColorFilter: ColorFilter?,
+        val originalAlpha: Float? = null
     )
 
     private data class TextTarget(
@@ -986,7 +1895,8 @@ private class MessageBubbleRenderer(
         val linkTextColors: ColorStateList,
         val changeTextColor: Boolean,
         val changeLinkColor: Boolean,
-        val appliedColor: Int
+        val appliedColor: Int,
+        val originalAlpha: Float? = null
     )
 
     private data class DrawableChoice(
@@ -1001,6 +1911,7 @@ private class MessageBubbleRenderer(
 
     private companion object {
         const val TAG = "[Hchat:MessageBubble]"
+        const val LIQUID_BUBBLE_SHADOW_INSET_DP = 6
         const val HOST_PACKAGE = "com.tencent.mm"
         const val CHATTING_VIEW_ITEMS_PACKAGE = "com.tencent.mm.ui.chatting.viewitems."
         const val FOLD_SYSTEM_VIEW_CLASS =
@@ -1020,6 +1931,9 @@ private class MessageBubbleRenderer(
         val QUOTE_TYPE_PATTERN = Regex("<type>\\s*57\\s*</type>", RegexOption.IGNORE_CASE)
         val CHAT_RECORD_TYPE_PATTERN = Regex("<type>\\s*19\\s*</type>", RegexOption.IGNORE_CASE)
         val GROUP_SOLITAIRE_TYPE_PATTERN = Regex("<type>\\s*53\\s*</type>", RegexOption.IGNORE_CASE)
+        val APP_SUBTYPE_PATTERN = Regex("<type>\\s*(\\d+)\\s*</type>", RegexOption.IGNORE_CASE)
+        val LIQUID_APP_CARD_SUBTYPES = setOf(3, 4, 5, 6, 16, 17, 19, 24, 33, 36, 39, 44, 48, 76, 92, 104)
+        val EXCLUDED_LIQUID_APP_CARD_SUBTYPES = setOf(8, 15, 51, 63, 82)
         val EXTRA_SYSTEM_BUBBLE_MESSAGE_TYPES = setOf(
             64,
             570425393,

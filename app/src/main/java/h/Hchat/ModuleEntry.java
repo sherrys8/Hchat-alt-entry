@@ -11,6 +11,8 @@ import h.Hchat.hooks.core.FeatureContext;
 import h.Hchat.hooks.core.DexInstallScheduler;
 import h.Hchat.hooks.core.FeatureManager;
 import h.Hchat.hooks.core.HookRegistry;
+import h.Hchat.hooks.items.conversationtabs.ConversationTabsFeature;
+import h.Hchat.hooks.items.custombottombar.CustomBottomBarFeature;
 import h.Hchat.hooks.items.script.ScriptPluginRuntime;
 import h.Hchat.hooks.items.script.agent.CodexWebGuard;
 import h.Hchat.hooks.items.script.agent.ModuleResourceMenuFallback;
@@ -78,6 +80,9 @@ public class ModuleEntry implements IXposedHookLoadPackage {
                 lpparam.classLoader,
                 message -> HLog.e("[Hchat:WechatApi] " + message));
 
+        // 底栏在 LauncherUI 首帧前创建，必须早于完整 DexKit 初始化安装 Hook。
+        installCustomBottomBarEarlyHook(lpparam);
+
         // 4. Hook Application.onCreate，等 Application 完全初始化后再启动模块
         HookRegistry.get().add(XposedHelpers.findAndHookMethod(
                 Application.class,
@@ -86,10 +91,54 @@ public class ModuleEntry implements IXposedHookLoadPackage {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
                         Application app = (Application) param.thisObject;
+                        // 标签栏先捕获首页根视图，不能等待后台 DexKit 初始化后再挂载。
+                        try {
+                            ConversationTabsFeature.installEarly(resolveHostClassLoader(app, lpparam));
+                        } catch (Throwable e) {
+                            HLog.e(TAG + " 标签分组早期安装失败", e);
+                        }
+                        installCustomBottomBarEarly(app, resolveHostClassLoader(app, lpparam));
                         new Thread(() -> initModule(app, lpparam), "Hchat-Init").start();
                     }
                 }
         ));
+    }
+
+    /**
+     * 自定义底栏在 LauncherUI 首帧前创建，需要在 Tinker 类加载器就绪时尽早安装 Hook。
+     */
+    private void installCustomBottomBarEarlyHook(XC_LoadPackage.LoadPackageParam lpparam) {
+        try {
+            HookRegistry.get().add(XposedHelpers.findAndHookMethod(
+                    "com.tencent.tinker.loader.app.TinkerApplication",
+                    lpparam.classLoader,
+                    "onBaseContextAttached",
+                    Context.class,
+                    long.class,
+                    long.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            Context context = (Context) param.args[0];
+                            ClassLoader classLoader = resolveTinkerClassLoader(param.thisObject);
+                            if (classLoader == null) {
+                                classLoader = resolveHostClassLoader(context, lpparam);
+                            }
+                            installCustomBottomBarEarly(context, classLoader);
+                        }
+                    }
+            ));
+        } catch (Throwable e) {
+            HLog.e(TAG + " 自定义底栏早期入口安装失败: " + e.getMessage(), e);
+        }
+    }
+
+    private void installCustomBottomBarEarly(Context context, ClassLoader classLoader) {
+        try {
+            CustomBottomBarFeature.installEarly(context, classLoader);
+        } catch (Throwable e) {
+            HLog.e(TAG + " 自定义底栏早期Hook失败: " + e.getMessage(), e);
+        }
     }
 
     // ============ 包名与进程判断 ============

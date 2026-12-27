@@ -298,6 +298,10 @@ import h.Hchat.hooks.items.hotupdate.DisableHotUpdateFeature
 import h.Hchat.hooks.items.hotupdate.DisableHotUpdateSettings
 import h.Hchat.hooks.items.hometextcolor.HomeTextColorFeature
 import h.Hchat.hooks.items.hometextcolor.HomeTextColorSettings
+import h.Hchat.hooks.items.floatingchatfooter.FloatingChatFooterFeature
+import h.Hchat.hooks.items.floatingchattopbar.FloatingChatTopBarFeature
+import h.Hchat.hooks.items.homelistcard.HomeListCardFeature
+import h.Hchat.hooks.items.hometopmenu.HomeTopMenuFeature
 import h.Hchat.hooks.items.inputhint.InputHintFeature
 import h.Hchat.hooks.items.inputhint.InputHintSettings
 import h.Hchat.hooks.items.inputhint.InputHintStats
@@ -3068,6 +3072,19 @@ internal fun practicalFeatureGroups(
             )
         ),
         FeatureGroupEntry(
+            title = "美化",
+            providers = practicalProviders.filterByIds(
+                ConversationTabsFeature.ID,
+                MessageBubbleFeature.ID,
+                HomeListCardFeature.ID,
+                HomeTopMenuFeature.ID,
+                FloatingChatTopBarFeature.ID,
+                FloatingChatFooterFeature.ID,
+                CustomBottomBarFeature.ID,
+                FloatingBottomBarSettings.FEATURE_ID
+            )
+        ),
+        FeatureGroupEntry(
             title = "界面",
             providers = practicalProviders.filterByIds(
                 SettingsFeature.ID,
@@ -3752,6 +3769,20 @@ internal fun featureSubSearchTerms(featureId: String): List<String> {
         )
         FloatingBottomBarSettings.FEATURE_ID -> listOf(
             "悬浮底栏", "底部导航", "微信首页", "液态玻璃", "模糊半径", "隐藏标签", "显示角标", "振动反馈", "振动强度"
+        )
+        FloatingChatFooterFeature.ID -> listOf(
+            "悬浮聊天底栏", "聊天底栏", "输入框", "液态玻璃", "悬浮", "圆角", "模糊半径",
+            "折射强度", "边缘色散", "悬浮间距", "语音按钮", "表情按钮", "加号按钮", "长按菜单"
+        )
+        HomeTopMenuFeature.ID -> listOf(
+            "主界面右上角菜单", "右上角菜单", "加号菜单", "发起群聊", "毛玻璃", "液态玻璃", "圆角", "模糊", "字体颜色", "背景透明度"
+        )
+        HomeListCardFeature.ID -> listOf(
+            "主界面列表栏", "列表栏", "会话列表", "通讯录", "发现", "我", "毛玻璃", "液态玻璃", "圆角", "模糊", "左右边距", "上下间距"
+        )
+        FloatingChatTopBarFeature.ID -> listOf(
+            "悬浮聊天顶栏", "聊天顶栏", "顶栏", "标题栏", "Telegram", "TG", "液态玻璃",
+            "悬浮", "分离胶囊", "状态栏穿透", "圆角", "模糊半径", "折射强度", "边缘色散"
         )
         RoundAvatarFeature.ID -> listOf("圆角头像", "圆形头像", "头像圆角", "头像弧度", "朋友圈头像", "公众号头像", "通知头像")
         SettingsFeature.ID -> listOf(
@@ -4481,6 +4512,10 @@ internal fun FeatureSettingsPage(
         AutoMessageForwardFeature.ID -> AutoMessageForwardMiuixPage(context, provider, onBack)
         ConversationGroupFeature.ID -> ConversationGroupMiuixPage(context, provider, onBack)
         ConversationTabsFeature.ID -> ConversationTabsMiuixPage(context, onBack)
+        FloatingChatFooterFeature.ID -> FloatingChatFooterMiuixPage(context, provider, onBack)
+        HomeTopMenuFeature.ID -> HomeTopMenuMiuixPage(context, provider, onBack)
+        HomeListCardFeature.ID -> HomeListCardMiuixPage(context, provider, onBack)
+        FloatingChatTopBarFeature.ID -> FloatingChatTopBarMiuixPage(context, provider, onBack)
         CustomNotificationFeature.ID -> CustomNotificationMiuixPage(context, provider, onBack)
         KeywordNotificationFeature.ID -> KeywordNotificationMiuixPage(context, provider, onBack)
         TextSpeechFeature.ID -> TextSpeechMiuixPage(context, provider, onBack)
