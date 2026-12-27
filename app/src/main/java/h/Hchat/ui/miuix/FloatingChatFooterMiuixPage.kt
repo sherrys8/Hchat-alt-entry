@@ -65,6 +65,9 @@ internal fun FloatingChatFooterMiuixPage(
     var appPanelBgAlpha by remember { mutableIntStateOf(initial.appPanelBgAlpha) }
     var appPanelHorizontalMargin by remember { mutableIntStateOf(initial.appPanelHorizontalMargin) }
     var appPanelVerticalMargin by remember { mutableIntStateOf(initial.appPanelVerticalMargin) }
+    var wcsCard by remember { mutableStateOf(initial.wcsCard) }
+    var panelAbove by remember { mutableStateOf(initial.panelAbove) }
+    var elevation by remember { mutableIntStateOf(initial.elevation) }
 
     val listState = rememberLazyListState()
     val scrollBehavior = MiuixScrollBehavior()
@@ -100,14 +103,37 @@ internal fun FloatingChatFooterMiuixPage(
                     if (enabled) {
                         InsetDivider()
                         SwitchRow(
-                            checked = unifiedBar,
-                            title = "合并为整条胶囊",
-                            summary = "开启后整排按钮连成一条，关闭后分开显示",
+                            checked = wcsCard,
+                            title = "WCS 悬浮卡片样式",
+                            summary = "整块圆角卡片：侧边距、底部间距与阴影，消息从卡片后方穿过；关闭后回到液态胶囊样式",
                             onCheckedChange = {
-                                unifiedBar = it
-                                sp.edit().putBoolean(FloatingChatFooterSettings.KEY_UNIFIED_BAR, it).apply()
+                                wcsCard = it
+                                sp.edit().putBoolean(FloatingChatFooterSettings.KEY_WCS_CARD, it).apply()
                             }
                         )
+                        if (wcsCard) {
+                            InsetDivider()
+                            SwitchRow(
+                                checked = panelAbove,
+                                title = "面板显示在输入框上方",
+                                summary = "表情和工具面板从卡片上沿展开，与输入区连成同一张卡片",
+                                onCheckedChange = {
+                                    panelAbove = it
+                                    sp.edit().putBoolean(FloatingChatFooterSettings.KEY_PANEL_ABOVE, it).apply()
+                                }
+                            )
+                        } else {
+                            InsetDivider()
+                            SwitchRow(
+                                checked = unifiedBar,
+                                title = "合并为整条胶囊",
+                                summary = "开启后整排按钮连成一条，关闭后分开显示",
+                                onCheckedChange = {
+                                    unifiedBar = it
+                                    sp.edit().putBoolean(FloatingChatFooterSettings.KEY_UNIFIED_BAR, it).apply()
+                                }
+                            )
+                        }
                     }
                     InsetDivider()
                     SwitchRow(
@@ -214,7 +240,7 @@ internal fun FloatingChatFooterMiuixPage(
                             label = "圆角 ${cornerRadius}dp",
                             value = cornerRadius,
                             valueRange = FloatingChatFooterSettings.MIN_CORNER_RADIUS..FloatingChatFooterSettings.MAX_CORNER_RADIUS,
-                            keyPoints = listOf(8f, 13f, 18f, 23f, 28f),
+                            keyPoints = listOf(0f, 8f, 16f, 24f, 32f),
                             onValueChange = {
                                 cornerRadius = FloatingChatFooterSettings.normalizeCornerRadius(it)
                             },
@@ -240,7 +266,7 @@ internal fun FloatingChatFooterMiuixPage(
                             label = "左右边距 ${sideMargin}dp",
                             value = sideMargin,
                             valueRange = FloatingChatFooterSettings.MIN_SIDE_MARGIN..FloatingChatFooterSettings.MAX_SIDE_MARGIN,
-                            keyPoints = listOf(0f, 6f, 12f, 18f),
+                            keyPoints = listOf(0f, 8f, 12f, 20f, 32f),
                             onValueChange = {
                                 sideMargin = FloatingChatFooterSettings.normalizeSideMargin(it)
                             },
@@ -248,6 +274,21 @@ internal fun FloatingChatFooterMiuixPage(
                                 sp.edit().putInt(FloatingChatFooterSettings.KEY_SIDE_MARGIN, sideMargin).apply()
                             }
                         )
+                        if (wcsCard) {
+                            InsetDivider()
+                            FloatingFooterSliderRow(
+                                label = "阴影强度 ${elevation}dp",
+                                value = elevation,
+                                valueRange = FloatingChatFooterSettings.MIN_ELEVATION..FloatingChatFooterSettings.MAX_ELEVATION,
+                                keyPoints = listOf(0f, 4f, 8f, 12f, 16f),
+                                onValueChange = {
+                                    elevation = FloatingChatFooterSettings.normalizeElevation(it)
+                                },
+                                onValueChangeFinished = {
+                                    sp.edit().putInt(FloatingChatFooterSettings.KEY_ELEVATION, elevation).apply()
+                                }
+                            )
+                        }
                         InsetDivider()
                         FloatingFooterSliderRow(
                             label = "输入框左内边距 ${inputPaddingLeft}dp",
@@ -291,6 +332,9 @@ internal fun FloatingChatFooterMiuixPage(
                                 sideMargin = FloatingChatFooterSettings.DEFAULT_SIDE_MARGIN
                                 inputPaddingLeft = FloatingChatFooterSettings.DEFAULT_INPUT_PADDING_LEFT
                                 inputPaddingRight = FloatingChatFooterSettings.DEFAULT_INPUT_PADDING_RIGHT
+                                wcsCard = FloatingChatFooterSettings.DEFAULT_WCS_CARD
+                                panelAbove = FloatingChatFooterSettings.DEFAULT_PANEL_ABOVE
+                                elevation = FloatingChatFooterSettings.DEFAULT_ELEVATION
                             }
                         )
                     }

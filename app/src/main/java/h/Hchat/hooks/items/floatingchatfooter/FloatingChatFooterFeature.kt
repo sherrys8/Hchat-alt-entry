@@ -159,6 +159,7 @@ private class FloatingChatFooterRuntime(
     fun install(): Boolean {
         if (!active) return false
         contextMenuController.install()
+        WcsFooterHooks.attach(context, logger)
         if (installed) {
             scanLiveFooters()
             return true
@@ -297,6 +298,7 @@ private class FloatingChatFooterRuntime(
         application?.unregisterActivityLifecycleCallbacks(activityCallbacks)
         prefs.unregisterOnSharedPreferenceChangeListener(preferenceListener)
         contextMenuController.destroy()
+        WcsFooterHooks.release()
         synchronized(this) {
             hooks.forEach { HookRegistry.get().unhook(it) }
             hooks.clear()

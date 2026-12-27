@@ -16,6 +16,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.ViewTreeObserver
+import android.view.Window
+import android.view.WindowInsets
 import android.widget.AbsListView
 import android.widget.Button
 import android.widget.FrameLayout
@@ -169,6 +171,11 @@ internal class FloatingChatTopBarController(
     private val savedTranslationZ = WeakHashMap<View, Float>()
     private val savedOutlineProviders = WeakHashMap<View, ViewOutlineProvider?>()
     private val savedStatusBarLayouts = WeakHashMap<ViewGroup, Int>()
+    private val savedWindowStatusBarColors = WeakHashMap<Window, Int>()
+    private val edgeToEdgeWindows = WeakHashMap<Window, Boolean>()
+    private val savedWrapperStrategies = WeakHashMap<View, Any>()
+    private val statusBarWrappersNeutralized = WeakHashMap<View, Boolean>()
+    private var lastStatusBarInsetPx = -1
     private val styledBannerCards = WeakHashMap<View, Boolean>()
     private val savedCardBgColors = WeakHashMap<View, Any?>()
     private val savedCardElevations = WeakHashMap<View, Float>()
@@ -308,8 +315,12 @@ internal class FloatingChatTopBarController(
     }
 
     private val preDrawListener = ViewTreeObserver.OnPreDrawListener {
-        if (!destroyed && attached && !canSkipPreDraw()) {
-            applyCurrentState()
+        if (!destroyed && attached) {
+            if (!canSkipPreDraw()) {
+                applyCurrentState()
+            } else {
+                reassertEdgeToEdgeStatusBar()
+            }
         }
         true
     }
@@ -522,6 +533,12 @@ internal class FloatingChatTopBarController(
                 return false
             }
         }
+        if (config.extendStatusBar) {
+            val chatLayout = refs.chattingUILayout
+            if (chatLayout != null && currentStatusBarInset(chatLayout) != lastStatusBarInsetPx) {
+                return false
+            }
+        }
         return true
     }
 
@@ -551,6 +568,11 @@ internal class FloatingChatTopBarController(
             refs.scrollList
         )
         lastContentSigCheckMs = SystemClock.uptimeMillis()
+        lastStatusBarInsetPx = if (config.extendStatusBar) {
+            refs.chattingUILayout?.let(::currentStatusBarInset) ?: -1
+        } else {
+            -1
+        }
         fastPathValid = true
     }
 
@@ -644,6 +666,8 @@ internal class FloatingChatTopBarController(
             savedClipToPadding.isNotEmpty() || savedElevation.isNotEmpty() ||
             savedTranslationZ.isNotEmpty() || savedOutlineProviders.isNotEmpty() ||
             savedStatusBarLayouts.isNotEmpty() || styledBannerCards.isNotEmpty() ||
+            savedWindowStatusBarColors.isNotEmpty() || edgeToEdgeWindows.isNotEmpty() ||
+            savedWrapperStrategies.isNotEmpty() || statusBarWrappersNeutralized.isNotEmpty() ||
             savedCardBgColors.isNotEmpty() || savedCardElevations.isNotEmpty() ||
             hiddenBannerDividers.isNotEmpty() || hiddenDividerRef != null
         ChatFooterChromeCoordinator.clearTopBar(chatFooter)
@@ -660,6 +684,7 @@ internal class FloatingChatTopBarController(
         }
         restoreBannerDecorations()
         restoreDivider()
+        restoreEdgeToEdgeStatusBar(refsCache)
 
         savedStatusBarLayouts.forEach { (layout, color) ->
             invokeSetStatusBarColor(layout, color)
@@ -904,20 +929,28 @@ internal class FloatingChatTopBarController(
 
         val statusBarLayout = refs.statusBarLayout
         var clearedStatusBarHeight = 0
-        if (config.extendStatusBar && statusBarLayout != null && refs.actionBarInChattingLayout) {
-            val savedPad = savePaddingIfNeeded(statusBarLayout)
-            val drawnH = invokeGetDrawnStatusBarHeight(statusBarLayout)
-            val effectiveStatusH = when {
-                drawnH > 0 -> drawnH
-                savedPad.top > 0 -> savedPad.top
-                else -> readSystemStatusBarHeight()
+        if (config.extendStatusBar &&
+            (refs.chattingUILayout != null || (statusBarLayout != null && refs.actionBarInChattingLayout))
+        ) {
+            val fallbackStatusH = if (statusBarLayout != null) {
+                val savedPad = savePaddingIfNeeded(statusBarLayout)
+                val drawnH = invokeGetDrawnStatusBarHeight(statusBarLayout)
+                when {
+                    drawnH > 0 -> drawnH
+                    savedPad.top > 0 -> savedPad.top
+                    else -> 0
+                }
+            } else {
+                0
             }
-            if (effectiveStatusH > 0) {
+            val edgeInset = refs.chattingUILayout?.let(::applyEdgeToEdgeStatusBar) ?: 0
+            if (statusBarLayout != null) {
                 if (!savedStatusBarLayouts.containsKey(statusBarLayout)) {
                     val restoreColor = resolveRestoreStatusBarColor(refs)
                     savedStatusBarLayouts[statusBarLayout] = restoreColor
                 }
                 invokeSetStatusBarColor(statusBarLayout, AndroidColor.TRANSPARENT)
+                val savedPad = savePaddingIfNeeded(statusBarLayout)
                 if (statusBarLayout.paddingTop != 0) {
                     statusBarLayout.setPadding(
                         savedPad.left,
@@ -926,14 +959,21 @@ internal class FloatingChatTopBarController(
                         savedPad.bottom
                     )
                 }
-                clearedStatusBarHeight = effectiveStatusH
             }
-        } else if (statusBarLayout != null && savedStatusBarLayouts.containsKey(statusBarLayout)) {
-            savedStatusBarLayouts.remove(statusBarLayout)?.let { restoreColor ->
-                invokeSetStatusBarColor(statusBarLayout, restoreColor)
+            clearedStatusBarHeight = when {
+                edgeInset > 0 -> edgeInset
+                fallbackStatusH > 0 -> fallbackStatusH
+                else -> readSystemStatusBarHeight()
             }
-            savedPaddings.remove(statusBarLayout)?.let { pad ->
-                statusBarLayout.setPadding(pad.left, pad.top, pad.right, pad.bottom)
+        } else {
+            restoreEdgeToEdgeStatusBar(refs)
+            if (statusBarLayout != null && savedStatusBarLayouts.containsKey(statusBarLayout)) {
+                savedStatusBarLayouts.remove(statusBarLayout)?.let { restoreColor ->
+                    invokeSetStatusBarColor(statusBarLayout, restoreColor)
+                }
+                savedPaddings.remove(statusBarLayout)?.let { pad ->
+                    statusBarLayout.setPadding(pad.left, pad.top, pad.right, pad.bottom)
+                }
             }
         }
 
@@ -1002,15 +1042,17 @@ internal class FloatingChatTopBarController(
         }
 
         // Fallback for ActionBarOverlayLayout (standalone ChattingUI without swipe-back):
+        if (config.extendStatusBar) ensureWindowBarOverlay(actionBar)
+        val fallbackTopMargin = clearedStatusBarHeight + topGapPx
         val lp = actionBar.layoutParams as? ViewGroup.MarginLayoutParams
         if (lp != null) {
             saveMarginIfNeeded(actionBar, lp)
-            if (lp.topMargin != topGapPx) {
-                lp.topMargin = topGapPx
+            if (lp.topMargin != fallbackTopMargin) {
+                lp.topMargin = fallbackTopMargin
                 actionBar.layoutParams = lp
             }
         }
-        val floatingBarBottomPx = (topGapPx + effectiveBarBottom).coerceAtLeast(0)
+        val floatingBarBottomPx = (fallbackTopMargin + effectiveBarBottom).coerceAtLeast(0)
         val extraPinnedHeight = offsetChattingContentTopOverlays(
             actionBar = actionBar,
             capsuleBottomLocal = effectiveBarBottom,
@@ -2280,6 +2322,212 @@ internal class FloatingChatTopBarController(
         val res = context.resources
         val id = res.getIdentifier("status_bar_height", "dimen", "android")
         return if (id > 0) res.getDimensionPixelSize(id) else 0
+    }
+
+    private fun currentStatusBarInset(layout: View): Int {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            return layout.rootWindowInsets
+                ?.getInsets(WindowInsets.Type.statusBars())?.top ?: 0
+        }
+        @Suppress("DEPRECATION")
+        return layout.rootWindowInsets?.systemWindowInsetTop ?: 0
+    }
+
+    /**
+     * Port of WCS FloatingChatHeader's status bar edge-to-edge handling:
+     * drop the window's decor-fits flag, make the system status bar transparent, clear the
+     * ChattingUILayout / EdgeToEdgeWrapperLayout top padding and let the floating glass pills
+     * sit below the status bar over the chat background.
+     */
+    private fun applyEdgeToEdgeStatusBar(layout: View): Int {
+        val window = activity?.window ?: (layout.context as? Activity)?.window
+        if (window != null) {
+            if (!savedWindowStatusBarColors.containsKey(window)) {
+                savedWindowStatusBarColors[window] = window.statusBarColor
+            }
+            if (edgeToEdgeWindows.put(window, true) == null) {
+                setDecorFitsSystemWindows(window, false)
+            }
+            if (window.statusBarColor != AndroidColor.TRANSPARENT) {
+                window.statusBarColor = AndroidColor.TRANSPARENT
+            }
+        }
+        savePaddingIfNeeded(layout)
+        if (layout.paddingTop != 0) {
+            layout.setPadding(layout.paddingLeft, 0, layout.paddingRight, layout.paddingBottom)
+        }
+        if (isStandaloneChattingUi()) {
+            val body = layout.parent as? ViewGroup
+            if (body != null) {
+                savePaddingIfNeeded(body)
+                if (body.paddingTop != 0) {
+                    body.setPadding(body.paddingLeft, 0, body.paddingRight, body.paddingBottom)
+                }
+            }
+        }
+        neutralizeStatusBarWrapper(layout)
+        return currentStatusBarInset(layout)
+    }
+
+    private fun reassertEdgeToEdgeStatusBar() {
+        if (destroyed || !active || !configState.extendStatusBar) return
+        val refs = refsCache ?: return
+        val layout = refs.chattingUILayout ?: return
+        val window = activity?.window
+        if (window != null && savedWindowStatusBarColors.containsKey(window)) {
+            if (window.statusBarColor != AndroidColor.TRANSPARENT) {
+                window.statusBarColor = AndroidColor.TRANSPARENT
+            }
+        }
+        if (!savedPaddings.containsKey(layout)) savePaddingIfNeeded(layout)
+        if (layout.paddingTop != 0) {
+            layout.setPadding(layout.paddingLeft, 0, layout.paddingRight, layout.paddingBottom)
+        }
+        if (isStandaloneChattingUi()) {
+            val body = layout.parent as? ViewGroup
+            if (body != null) {
+                if (!savedPaddings.containsKey(body)) savePaddingIfNeeded(body)
+                if (body.paddingTop != 0) {
+                    body.setPadding(body.paddingLeft, 0, body.paddingRight, body.paddingBottom)
+                }
+            }
+        }
+        neutralizeStatusBarWrapper(layout)
+    }
+
+    private fun neutralizeStatusBarWrapper(layout: View) {
+        val wrapper = findEdgeToEdgeWrapper(layout) ?: return
+        if (statusBarWrappersNeutralized[wrapper] != true) {
+            val setter = findStatusBarStrategySetter(wrapper.javaClass)
+            val strategyClass = setter?.parameterTypes?.singleOrNull()
+            val alwaysHide = strategyClass?.enumConstants?.firstOrNull {
+                (it as? Enum<*>)?.name == "ALWAYS_HIDE"
+            }
+            if (setter != null && alwaysHide != null) {
+                readWrapperStatusBarStrategy(wrapper)?.let { savedWrapperStrategies[wrapper] = it }
+                KavaReflector.invoke(setter, wrapper, alwaysHide)
+            }
+            statusBarWrappersNeutralized[wrapper] = true
+            KavaReflector.findMethodRecursive(
+                wrapper.javaClass,
+                "setStatusBarColor",
+                Int::class.javaPrimitiveType!!
+            )?.let { colorSetter ->
+                KavaReflector.invoke(colorSetter, wrapper, AndroidColor.TRANSPARENT)
+            }
+            wrapper.requestApplyInsets()
+        }
+        if (wrapper.paddingTop != 0) {
+            savePaddingIfNeeded(wrapper)
+            wrapper.setPadding(wrapper.paddingLeft, 0, wrapper.paddingRight, wrapper.paddingBottom)
+        }
+    }
+
+    private fun restoreEdgeToEdgeStatusBar(refs: ChatTopBarViewRefs?) {
+        savedWindowStatusBarColors.forEach { (window, color) ->
+            if (window.statusBarColor != color) {
+                window.statusBarColor = color
+            }
+        }
+        savedWindowStatusBarColors.clear()
+        statusBarWrappersNeutralized.keys.forEach { wrapper ->
+            savedWrapperStrategies[wrapper]?.let { original ->
+                findStatusBarStrategySetter(wrapper.javaClass)?.let { setter ->
+                    KavaReflector.invoke(setter, wrapper, original)
+                }
+            }
+        }
+        savedWrapperStrategies.clear()
+        statusBarWrappersNeutralized.clear()
+        val layout = refs?.chattingUILayout
+        if (layout != null) {
+            restoreSavedPadding(layout)
+            if (isStandaloneChattingUi()) {
+                (layout.parent as? ViewGroup)?.let(::restoreSavedPadding)
+            }
+            findEdgeToEdgeWrapper(layout)?.let(::restoreSavedPadding)
+        }
+        lastStatusBarInsetPx = -1
+    }
+
+    private fun restoreSavedPadding(view: View) {
+        val saved = savedPaddings.remove(view) ?: return
+        if (view.paddingLeft != saved.left || view.paddingTop != saved.top ||
+            view.paddingRight != saved.right || view.paddingBottom != saved.bottom
+        ) {
+            view.setPadding(saved.left, saved.top, saved.right, saved.bottom)
+        }
+    }
+
+    private fun findEdgeToEdgeWrapper(layout: View): View? {
+        var current: View? = layout
+        while (current != null) {
+            if (current.javaClass.name == "com.tencent.mm.ui.widget.EdgeToEdgeWrapperLayout") {
+                return current
+            }
+            current = current.parent as? View
+        }
+        return null
+    }
+
+    private fun findStatusBarStrategySetter(clazz: Class<*>): java.lang.reflect.Method? {
+        var current: Class<*>? = clazz
+        while (current != null && current != Any::class.java) {
+            val method = KavaReflector.declaredMethods(current).firstOrNull {
+                it.name == "setStatusBarStrategy" && it.parameterTypes.size == 1
+            }
+            if (method != null) return method
+            current = current.superclass
+        }
+        return null
+    }
+
+    private fun readWrapperStatusBarStrategy(wrapper: View): Any? {
+        val getter = KavaReflector.findMethodRecursive(
+            wrapper.javaClass,
+            "getStatusBarStrategy"
+        ) ?: return null
+        return KavaReflector.invoke(getter, wrapper)
+    }
+
+    private fun isStandaloneChattingUi(): Boolean {
+        var clazz: Class<*>? = activity?.javaClass
+        while (clazz != null && clazz != Any::class.java) {
+            if (clazz.name == "com.tencent.mm.ui.chatting.ChattingUI") return true
+            clazz = clazz.superclass
+        }
+        return false
+    }
+
+    private fun ensureWindowBarOverlay(actionBar: View) {
+        var parent = actionBar.parent
+        while (parent != null) {
+            if (parent.javaClass.name == "androidx.appcompat.widget.ActionBarOverlayLayout") {
+                runCatching {
+                    parent.javaClass
+                        .getMethod("setOverlayMode", java.lang.Boolean.TYPE)
+                        .invoke(parent, true)
+                }
+                return
+            }
+            parent = parent.parent
+        }
+    }
+
+    private fun setDecorFitsSystemWindows(window: Window, decorFits: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.setDecorFitsSystemWindows(decorFits)
+        } else {
+            @Suppress("DEPRECATION")
+            val decor = window.decorView
+            val flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+            @Suppress("DEPRECATION")
+            val current = decor.systemUiVisibility
+            @Suppress("DEPRECATION")
+            decor.systemUiVisibility = if (decorFits) current and flags.inv() else current or flags
+        }
     }
 
     private fun containsLauncherHomeChrome(root: ViewGroup): Boolean {

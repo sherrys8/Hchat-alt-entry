@@ -35,6 +35,7 @@ import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.RelativeLayout
 import android.widget.TextView
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -201,9 +202,24 @@ internal class FloatingChatFooterController(
     private var cachedWallpaperDrawableRef: WeakReference<Drawable>? = null
     private var cachedWallpaperBottomColor: Int? = null
 
+    // ---- WCS floating card mode ----
+    private var wcsPanelAboveApplied = false
+    private var wcsSavedPanelParent: ViewGroup? = null
+    private var wcsSavedPanelIndex = -1
+    private var wcsSavedPanelLp: ViewGroup.LayoutParams? = null
+    private var wcsSavedPanelVisibility = View.VISIBLE
+    private val wcsAddedBelowChildren = ArrayList<View>()
+    private val wcsClearedPanelBgs = WeakHashMap<View, SavedBackground>()
+    private var wcsBubbleWeak: WeakReference<View>? = null
+    private var wcsBubbleWarned = false
+
     private val tmpFooterLoc = IntArray(2)
     private val tmpLoc = IntArray(2)
     private val tmpVisibleFrame = Rect()
+
+    init {
+        WcsFooterHooks.register(chatFooter, this)
+    }
 
     private val layoutSyncRunnable = Runnable {
         layoutSyncScheduled = false
@@ -288,8 +304,12 @@ internal class FloatingChatFooterController(
     }
 
     private val preDrawListener = ViewTreeObserver.OnPreDrawListener {
-        if (!destroyed && attached && !canSkipPreDraw()) {
-            applyCurrentState()
+        if (!destroyed && attached) {
+            if (!canSkipPreDraw()) {
+                applyCurrentState()
+            } else if (configState.enabled && configState.wcsCard) {
+                reassertWcsChrome()
+            }
         }
         true
     }
@@ -373,6 +393,7 @@ internal class FloatingChatFooterController(
         detachListeners()
         attached = false
         restore()
+        WcsFooterHooks.unregister(chatFooter)
         (host.parent as? ViewGroup)?.removeView(host)
         refsCache = null
         sourceViewState = null
@@ -600,6 +621,7 @@ internal class FloatingChatFooterController(
         }
 
         if (!config.enabled || refs.inputRowBar == null) {
+            releaseWcsCard(refs)
             restoreFloatingFooterVisuals(keepAppPanel = config.appPanelGlassEnabled)
             if (config.appPanelGlassEnabled) {
                 val density = context.resources.displayMetrics.density
@@ -624,12 +646,18 @@ internal class FloatingChatFooterController(
             host.removeCallbacks(resumeRefreshRunnable)
             host.postOnAnimation(resumeRefreshRunnable)
         }
-        applyVisualMutations(refs, config)
+        val wcsPanelAbove = if (config.wcsCard) prepareWcsPanelAbove(refs, config) else false
+        if (!wcsPanelAbove) releaseWcsPanelAbove(refs, restoreFooterMargins = !config.wcsCard || config.panelAbove)
+        applyVisualMutations(refs, config, wcsPanelAbove)
         hideFooterTopDividerIfPresent(footerGroup)
         bindComposeContentIfNeeded(refs)
-        val capsuleLayout = updateCapsules(refs, config)
-        val overlapPx = applyScrollOverlap(refs)
-        val footerCoverPx = (overlapPx - capsuleLayout.coverTopLocal).coerceAtLeast(0)
+        val capsuleLayout = updateCapsules(refs, config, wcsPanelAbove)
+        val overlapPx = if (wcsPanelAbove) applyWcsFooterLayout(refs, config) else applyScrollOverlap(refs)
+        val footerCoverPx = if (wcsPanelAbove) {
+            overlapPx
+        } else {
+            (overlapPx - capsuleLayout.coverTopLocal).coerceAtLeast(0)
+        }
         ChatFooterChromeCoordinator.updateFooter(
             chatFooter = footerGroup,
             active = true,
@@ -643,6 +671,8 @@ internal class FloatingChatFooterController(
     }
 
     private fun restore() {
+        restoreWcsPanelAbove(refsCache)
+        restoreWcsPanelSurface()
         restoreImmersiveNavBar()
         restoreFloatingFooterVisuals(keepAppPanel = false)
     }
@@ -796,8 +826,14 @@ internal class FloatingChatFooterController(
         }
     }
 
-    private fun applyVisualMutations(refs: ChatFooterViewRefs, config: FloatingChatFooterConfig) {
+    private fun applyVisualMutations(
+        refs: ChatFooterViewRefs,
+        config: FloatingChatFooterConfig,
+        wcsPanelAbove: Boolean = false
+    ) {
         val density = context.resources.displayMetrics.density
+        val wcsMode = config.wcsCard
+        if (!wcsMode) restoreWcsPanelSurface()
         setClipDisabled(refs.chatFooter)
         refs.rootContainer?.let(::setClipDisabled)
         refs.mainFooterContainer?.let(::setClipDisabled)
@@ -809,6 +845,7 @@ internal class FloatingChatFooterController(
         }
 
         makeBackgroundTransparent(refs.chatFooter)
+        if (wcsMode) refs.topAreaView?.let(::makeBackgroundTransparent)
         refs.rootContainer?.let(::makeBackgroundTransparent)
         refs.mainFooterContainer?.let(::makeBackgroundTransparent)
         refs.inputRowContainer?.let(::makeBackgroundTransparent)
@@ -821,11 +858,25 @@ internal class FloatingChatFooterController(
         clearInputRowNativeBackgrounds(refs)
 
         val bottomPanel = refs.chatFooterBottom
-        val appPanelVisible = config.appPanelGlassEnabled &&
+        val appPanelVisible = !wcsMode && config.appPanelGlassEnabled &&
             bottomPanel != null &&
             isBottomPanelExpanded(bottomPanel) &&
             isAppPlusPanelVisible(bottomPanel)
-        if (appPanelVisible) {
+        if (wcsMode) {
+            // The whole footer (input row + panel when above) is one Compose glass card, so the
+            // native panel must not paint its own surface or a second glass frame.
+            restoreAppPanelGlass()
+            if (bottomPanel != null) {
+                if (appliedPanelFallbackBg[bottomPanel] == true) {
+                    savedBackgrounds[bottomPanel]?.let { saved ->
+                        bottomPanel.background = saved.drawable
+                        bottomPanel.setPadding(saved.left, saved.top, saved.right, saved.bottom)
+                    }
+                    appliedPanelFallbackBg.remove(bottomPanel)
+                }
+                applyWcsPanelSurface(bottomPanel)
+            }
+        } else if (appPanelVisible) {
             val panel = bottomPanel
             if (appliedPanelFallbackBg[panel] == true) {
                 savedBackgrounds[panel]?.let { saved ->
@@ -864,10 +915,11 @@ internal class FloatingChatFooterController(
 
         refs.inputRowBar?.let { row ->
             val saved = savePaddingIfNeeded(row)
-            val extraSideDp = if (config.unifiedBar) {
-                maxOf(6, config.sideMargin + 2)
-            } else {
-                maxOf(4, config.sideMargin - 2)
+            val extraSideDp = when {
+                wcsPanelAbove -> 4
+                wcsMode -> maxOf(6, config.sideMargin + 4)
+                config.unifiedBar -> maxOf(6, config.sideMargin + 2)
+                else -> maxOf(4, config.sideMargin - 2)
             }
             val minSidePx = (extraSideDp * density).roundToInt()
             val desiredLeft = saved.left + minSidePx
@@ -951,7 +1003,10 @@ internal class FloatingChatFooterController(
 
         // When the + app panel liquid box is expanded, collapse the bottom spacer so the box's
         // custom vertical margin controls the exact symmetric top & bottom gap without extra drift.
-        val desiredLiftPx = if (appPanelVisible) {
+        // In WCS panel-above mode the footer's own margins carry the bottom gap instead.
+        val desiredLiftPx = if (wcsPanelAbove) {
+            0
+        } else if (appPanelVisible) {
             0
         } else {
             (config.bottomMargin * density).roundToInt()
@@ -982,7 +1037,8 @@ internal class FloatingChatFooterController(
 
     private fun updateCapsules(
         refs: ChatFooterViewRefs,
-        config: FloatingChatFooterConfig
+        config: FloatingChatFooterConfig,
+        wcsPanelAbove: Boolean = false
     ): CapsuleLayoutResult {
         val footer = refs.chatFooter
         val rowBar = refs.inputRowBar
@@ -996,6 +1052,11 @@ internal class FloatingChatFooterController(
 
         val density = context.resources.displayMetrics.density
         val footerWidth = footer.width
+
+        if (config.wcsCard) {
+            return updateWcsCardCapsules(refs, config, density, footerLeft, footerTop, wcsPanelAbove)
+        }
+
         val edgeInsetPx = (config.sideMargin * density).roundToInt().coerceAtLeast((2f * density).roundToInt())
         val gapPx = (6f * density).roundToInt()
         val basePillHeightPx = (40f * density).roundToInt()
@@ -1181,6 +1242,466 @@ internal class FloatingChatFooterController(
             topAnchorInWindow = footerTop + coverTopLocal,
             coverTopLocal = coverTopLocal
         )
+    }
+
+    // ===== WCS-style floating card =====
+
+    private fun updateWcsCardCapsules(
+        refs: ChatFooterViewRefs,
+        config: FloatingChatFooterConfig,
+        density: Float,
+        footerLeft: Int,
+        footerTop: Int,
+        wcsPanelAbove: Boolean
+    ): CapsuleLayoutResult {
+        val footer = refs.chatFooter
+        val cornerPx = config.cornerRadius * density
+        if (wcsPanelAbove) {
+            val card = FooterGlassCapsule(
+                left = 0,
+                top = 0,
+                right = footer.width,
+                bottom = footer.height,
+                cornerRadiusPx = cornerPx
+            )
+            val next = listOf(card)
+            if (next != capsulesState) capsulesState = next
+            return CapsuleLayoutResult(topAnchorInWindow = footerTop, coverTopLocal = 0)
+        }
+        val edgeInsetPx = (config.sideMargin * density).roundToInt().coerceAtLeast(0)
+        val left = edgeInsetPx.coerceAtMost(footer.width / 3)
+        val right = (footer.width - edgeInsetPx).coerceAtLeast(left + 1)
+        val inputBounds = refs.inputRowContainer?.let { localBoundsInFooter(it, footerLeft, footerTop) }
+            ?: refs.inputRowBar?.let { localBoundsInFooter(it, footerLeft, footerTop) }
+        var top = inputBounds?.top ?: 0
+        var bottom = inputBounds?.bottom ?: footer.height
+        refs.topAreaView?.takeIf { isVisibleOnScreen(it) && it.height > 0 }?.let { topArea ->
+            val ta = localBoundsInFooter(topArea, footerLeft, footerTop)
+            if (ta.top < top) top = ta.top
+            if (ta.bottom > bottom) bottom = ta.bottom
+        }
+        if (bottom <= top + 2 || right <= left + 2) {
+            capsulesState = emptyList()
+            return CapsuleLayoutResult(topAnchorInWindow = footerTop, coverTopLocal = 0)
+        }
+        val card = FooterGlassCapsule(left, top, right, bottom, cornerPx)
+        val next = listOf(card)
+        if (next != capsulesState) capsulesState = next
+        return CapsuleLayoutResult(topAnchorInWindow = footerTop + top, coverTopLocal = top)
+    }
+
+    private fun wcsFooterContentHeight(refs: ChatFooterViewRefs): Int {
+        val root = refs.rootContainer
+        val panel = refs.chatFooterBottom
+        if (root != null) {
+            var sum = 0
+            for (i in 0 until root.childCount) {
+                val child = root.getChildAt(i)
+                if (child === panel || child === host) continue
+                if (child.visibility != View.GONE) sum += child.height
+            }
+            if (sum > 0) return sum
+        }
+        val footerHeight = refs.chatFooter.height
+        val panelHeight = if (panel != null && panel.visibility != View.GONE) panel.height else 0
+        return (footerHeight - panelHeight).coerceAtLeast(0)
+    }
+
+    private fun currentWcsNavBarInset(view: View): Int {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return 0
+        return view.rootWindowInsets?.getInsets(WindowInsets.Type.navigationBars())?.bottom ?: 0
+    }
+
+    private fun applyWcsFooterLayout(
+        refs: ChatFooterViewRefs,
+        config: FloatingChatFooterConfig
+    ): Int {
+        val footer = refs.chatFooter
+        val lp = footer.layoutParams as? ViewGroup.MarginLayoutParams ?: return 0
+        val density = context.resources.displayMetrics.density
+        val sidePx = (config.sideMargin * density).roundToInt().coerceAtLeast(0)
+        val gapPx = (config.bottomMargin * density).roundToInt().coerceAtLeast(0)
+        val navInset = if (config.immersiveNavBar) currentWcsNavBarInset(footer) else 0
+        val bottomMarginPx = gapPx + navInset
+        val overlay = wcsFooterContentHeight(refs)
+        val topMarginPx = -(overlay + bottomMarginPx)
+        saveMarginIfNeeded(
+            footer,
+            lp,
+            restoreLeft = true,
+            restoreTop = true,
+            restoreRight = true,
+            restoreBottom = true
+        )
+        if (lp.leftMargin != sidePx || lp.rightMargin != sidePx ||
+            lp.bottomMargin != bottomMarginPx || lp.topMargin != topMarginPx
+        ) {
+            lp.leftMargin = sidePx
+            lp.rightMargin = sidePx
+            lp.bottomMargin = bottomMarginPx
+            lp.topMargin = topMarginPx
+            footer.layoutParams = lp
+        }
+        return overlay + bottomMarginPx
+    }
+
+    private fun restoreFooterLayoutMargins(refs: ChatFooterViewRefs?) {
+        val footer = refs?.chatFooter ?: return
+        val lp = footer.layoutParams as? ViewGroup.MarginLayoutParams ?: return
+        val saved = savedMargins.remove(footer) ?: return
+        var changed = false
+        if (saved.restoreLeft && lp.leftMargin != saved.left) {
+            lp.leftMargin = saved.left
+            changed = true
+        }
+        if (saved.restoreTop && lp.topMargin != saved.top) {
+            lp.topMargin = saved.top
+            changed = true
+        }
+        if (saved.restoreRight && lp.rightMargin != saved.right) {
+            lp.rightMargin = saved.right
+            changed = true
+        }
+        if (saved.restoreBottom && lp.bottomMargin != saved.bottom) {
+            lp.bottomMargin = saved.bottom
+            changed = true
+        }
+        if (changed) footer.layoutParams = lp
+    }
+
+    private fun prepareWcsPanelAbove(
+        refs: ChatFooterViewRefs,
+        config: FloatingChatFooterConfig
+    ): Boolean {
+        if (!config.panelAbove || !WcsFooterHooks.isHooksInstalled()) return false
+        val panel = refs.chatFooterBottom ?: return false
+        val root = refs.rootContainer as? RelativeLayout ?: return false
+        val inputColumn = refs.mainFooterContainer
+        if (panel.parent === root) {
+            wcsPanelAboveApplied = true
+            return true
+        }
+        val parent = panel.parent as? ViewGroup ?: return false
+        if (inputColumn != null && parent !== inputColumn) return false
+
+        wcsSavedPanelParent = parent
+        wcsSavedPanelIndex = parent.indexOfChild(panel)
+        wcsSavedPanelLp = copyLayoutParams(panel.layoutParams)
+        wcsSavedPanelVisibility = panel.visibility
+        if (panel.id == View.NO_ID) panel.id = View.generateViewId()
+        val height = panel.layoutParams?.height ?: ViewGroup.LayoutParams.WRAP_CONTENT
+        parent.removeView(panel)
+        panel.visibility = View.GONE
+        root.addView(
+            panel,
+            0,
+            RelativeLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height)
+        )
+        for (i in 0 until root.childCount) {
+            val child = root.getChildAt(i)
+            if (child === panel) continue
+            val clp = child.layoutParams as? RelativeLayout.LayoutParams ?: continue
+            if (clp.rules[RelativeLayout.BELOW] == 0) {
+                clp.addRule(RelativeLayout.BELOW, panel.id)
+                child.layoutParams = clp
+                wcsAddedBelowChildren.add(child)
+            }
+        }
+        wcsPanelAboveApplied = true
+        return true
+    }
+
+    private fun copyLayoutParams(lp: ViewGroup.LayoutParams?): ViewGroup.LayoutParams? {
+        return when (lp) {
+            is ViewGroup.MarginLayoutParams -> ViewGroup.MarginLayoutParams(lp)
+            null -> null
+            else -> ViewGroup.LayoutParams(lp.width, lp.height)
+        }
+    }
+
+    private fun releaseWcsPanelAbove(
+        refs: ChatFooterViewRefs?,
+        restoreFooterMargins: Boolean
+    ) {
+        val had = wcsPanelAboveApplied || wcsSavedPanelParent != null
+        restoreWcsPanelSurface()
+        if (!had) return
+        restoreWcsPanelAbove(refs)
+        if (restoreFooterMargins) restoreFooterLayoutMargins(refs)
+    }
+
+    private fun releaseWcsCard(refs: ChatFooterViewRefs?) {
+        restoreWcsPanelSurface()
+        restoreWcsPanelAbove(refs)
+    }
+
+    private fun restoreWcsPanelAbove(refs: ChatFooterViewRefs?) {
+        if (!wcsPanelAboveApplied && wcsSavedPanelParent == null) return
+        wcsPanelAboveApplied = false
+        val panel = refs?.chatFooterBottom
+        val root = refs?.rootContainer
+        val panelId = panel?.id
+        wcsAddedBelowChildren.forEach { child ->
+            val clp = child.layoutParams as? RelativeLayout.LayoutParams ?: return@forEach
+            if (panelId != null && clp.rules[RelativeLayout.BELOW] == panelId) {
+                clp.removeRule(RelativeLayout.BELOW)
+                child.layoutParams = clp
+            }
+        }
+        wcsAddedBelowChildren.clear()
+        val savedParent = wcsSavedPanelParent
+        val savedIndex = wcsSavedPanelIndex
+        val savedLp = wcsSavedPanelLp
+        val savedVisibility = wcsSavedPanelVisibility
+        wcsSavedPanelParent = null
+        wcsSavedPanelIndex = -1
+        wcsSavedPanelLp = null
+        if (panel != null && savedParent != null && panel.parent !== savedParent) {
+            (panel.parent as? ViewGroup)?.removeView(panel)
+            savedParent.addView(
+                panel,
+                savedIndex.coerceIn(0, savedParent.childCount),
+                savedLp ?: ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+            panel.visibility = savedVisibility
+        }
+        // root is unused beyond keeping the reference explicit
+        root?.requestLayout()
+    }
+
+    internal fun isWcsPanelAboveActive(): Boolean =
+        wcsPanelAboveApplied && configState.enabled && configState.wcsCard && configState.panelAbove
+
+    internal fun onWcsHooksReady() {
+        checkMainThread()
+        if (destroyed || !attached) return
+        fastPathValid = false
+        scheduleLayoutSync()
+    }
+
+    private fun applyWcsPanelSurface(panel: View) {
+        if (panel !is ViewGroup) return
+        applyWcsClearBackground(panel)
+        val panelWidth = panel.width
+        fun walk(v: View, depth: Int) {
+            if (depth > 6 || v.visibility != View.VISIBLE) return
+            if (v !== panel) {
+                val bg = v.background
+                if (bg != null && bg !is LiquidGlassCardDrawable && !isTransparentDrawable(bg) &&
+                    panelWidth > 0 && v.width >= panelWidth * 0.45f
+                ) {
+                    applyWcsClearBackground(v)
+                }
+            }
+            if (v is ViewGroup) {
+                for (i in 0 until v.childCount) walk(v.getChildAt(i), depth + 1)
+            }
+        }
+        for (i in 0 until panel.childCount) walk(panel.getChildAt(i), 1)
+    }
+
+    private fun applyWcsClearBackground(view: View) {
+        if (!wcsClearedPanelBgs.containsKey(view)) {
+            wcsClearedPanelBgs[view] = SavedBackground(
+                drawable = view.background,
+                left = view.paddingLeft,
+                top = view.paddingTop,
+                right = view.paddingRight,
+                bottom = view.paddingBottom
+            )
+        }
+        if (view.background != null) {
+            val pl = view.paddingLeft
+            val pt = view.paddingTop
+            val pr = view.paddingRight
+            val pb = view.paddingBottom
+            view.background = null
+            view.setPadding(pl, pt, pr, pb)
+        }
+    }
+
+    private fun restoreWcsPanelSurface() {
+        wcsClearedPanelBgs.forEach { (view, saved) ->
+            view.background = saved.drawable
+            view.setPadding(saved.left, saved.top, saved.right, saved.bottom)
+        }
+        wcsClearedPanelBgs.clear()
+    }
+
+    private fun applyWcsPanelHeight(refs: ChatFooterViewRefs) {
+        val footer = refs.chatFooter
+        val panel = refs.chatFooterBottom ?: return
+        val lp = panel.layoutParams ?: return
+        val appPanel = WcsFooterHooks.findAppPanel(footer)
+        val recorded = appPanel?.let { WcsFooterHooks.naturalPanelHeight(it) }
+        val natural = recorded
+            ?: WcsFooterHooks.readKeyboardHeightPx(footer)?.takeIf { it > 0 }
+            ?: lp.height
+        if (natural <= 0) return
+        val extent = WcsFooterHooks.dragExtents[panel] ?: 0
+        val target = minOf(natural + extent, maxWcsPanelHeight(refs))
+        if (lp.height != target) {
+            lp.height = target
+            panel.layoutParams = lp
+        }
+        if (appPanel != null) WcsFooterHooks.resizeAppPanelBody(appPanel, natural, target)
+    }
+
+    private fun maxWcsPanelHeight(refs: ChatFooterViewRefs): Int {
+        val footer = refs.chatFooter
+        val hostHeight = (footer.parent as? View)?.height ?: 0
+        val inputHeight = wcsFooterContentHeight(refs)
+        if (hostHeight <= 0 || inputHeight <= 0) return Int.MAX_VALUE
+        val density = context.resources.displayMetrics.density
+        val room = hostHeight - WcsFooterHooks.imeHeight(footer) - inputHeight -
+            WcsFooterHooks.panelReservePx(density)
+        return room.coerceAtLeast(WcsFooterHooks.minPanelPx(density))
+    }
+
+    internal fun onWcsRefreshBottomHeight() {
+        if (!wcsPanelAboveApplied) return
+        val refs = refsCache ?: return
+        applyWcsFooterLayout(refs, configState)
+        applyWcsPanelHeight(refs)
+        fastPathValid = false
+    }
+
+    internal fun onWcsSwitchPanel(state: Int, after: Boolean) {
+        if (!wcsPanelAboveApplied) return
+        val refs = refsCache ?: return
+        val panel = refs.chatFooterBottom ?: return
+        if (state != WcsFooterHooks.PANEL_STATE_SMILEY && state != WcsFooterHooks.PANEL_STATE_APP) {
+            if (!after && panel.visibility != View.GONE) panel.visibility = View.GONE
+            WcsFooterHooks.dragExtents.remove(panel)
+            return
+        }
+        applyWcsPanelHeight(refs)
+        fastPathValid = false
+    }
+
+    internal fun wcsScrollContentY(scroll: View, y: Int): Int? {
+        if (!wcsPanelAboveApplied) return null
+        val panel = refsCache?.chatFooterBottom ?: return null
+        if (panel.visibility != View.VISIBLE) {
+            if (y > 0 && WcsFooterHooks.imeHeight(scroll) > 0) {
+                WcsFooterHooks.keyboardScrolls[scroll] = y
+            }
+            return null
+        }
+        val ime = WcsFooterHooks.imeHeight(scroll)
+        return if (ime > 0) WcsFooterHooks.keyboardScrolls[scroll] ?: ime else 0
+    }
+
+    internal fun handleWcsConfigPanel(state: Int, flag: Boolean, extra: Int): Boolean {
+        if (!wcsPanelAboveApplied) return false
+        if (state != WcsFooterHooks.PANEL_STATE_SMILEY && state != WcsFooterHooks.PANEL_STATE_APP) {
+            return false
+        }
+        if (WcsFooterHooks.imeHeight(chatFooter) <= 0) return false
+        WcsFooterHooks.invokeSwitchPanel(chatFooter, state, flag, extra)
+        return true
+    }
+
+    internal fun handleWcsEnterKeyboardState(): Boolean {
+        if (!wcsPanelAboveApplied) return false
+        val panel = refsCache?.chatFooterBottom ?: return false
+        if (panel.visibility != View.VISIBLE) return false
+        if (WcsFooterHooks.imeHeight(chatFooter) > 0) return false
+        WcsFooterHooks.invokeConfigPanel(chatFooter, WcsFooterHooks.PANEL_STATE_NONE, true, -1)
+        return true
+    }
+
+    internal fun onWcsFullScreenEdit(before: Boolean) {
+        if (!wcsPanelAboveApplied) return
+        val refs = refsCache ?: return
+        val panel = refs.chatFooterBottom ?: return
+        if (before) {
+            val footer = refs.chatFooter
+            val panelLoc = IntArray(2)
+            panel.getLocationOnScreen(panelLoc)
+            val footerLoc = IntArray(2)
+            footer.getLocationOnScreen(footerLoc)
+            val desiredY = footerLoc[1] + wcsFooterContentHeight(refs)
+            WcsFooterHooks.savedPanelTranslations[panel] = panel.translationY
+            panel.translationY += (desiredY - panelLoc[1]).toFloat()
+        } else {
+            WcsFooterHooks.savedPanelTranslations.remove(panel)?.let { panel.translationY = it }
+        }
+    }
+
+    internal fun adjustWcsYFromBottom(original: Int): Int? {
+        if (!wcsPanelAboveApplied) return null
+        val panel = refsCache?.chatFooterBottom ?: return null
+        if (panel.visibility != View.VISIBLE) return null
+        val panelHeight = panel.height.takeIf { it > 0 }
+            ?: panel.layoutParams?.height?.takeIf { it > 0 }
+            ?: return null
+        return (original - panelHeight).coerceAtLeast(0)
+    }
+
+    private fun reassertWcsChrome() {
+        if (destroyed || !active || !configState.enabled || !configState.wcsCard) return
+        val refs = refsCache ?: return
+        if (!wcsPanelAboveApplied) return
+        applyWcsFooterLayout(refs, configState)
+        liftWcsNewMessageBubble(refs)
+    }
+
+    private fun liftWcsNewMessageBubble(refs: ChatFooterViewRefs) {
+        val footer = refs.chatFooter
+        val bubble = findWcsNewMessageBubble(footer) ?: return
+        val lp = bubble.layoutParams as? FrameLayout.LayoutParams ?: return
+        if (lp.gravity and Gravity.VERTICAL_GRAVITY_MASK != Gravity.BOTTOM) return
+        val content = bubble.parent as? View ?: return
+        val contentBottom = content.bottom + content.translationY
+        val cardTop = footer.top + footer.translationY
+        val overlap = (contentBottom - cardTop).toInt().coerceAtLeast(0)
+        if (overlap <= 0) return
+        val gap = (44f * footer.resources.displayMetrics.density).toInt()
+        val target = overlap + gap
+        if (lp.bottomMargin == target) return
+        lp.bottomMargin = target
+        bubble.layoutParams = lp
+    }
+
+    private fun findWcsNewMessageBubble(footer: View): View? {
+        wcsBubbleWeak?.get()?.takeIf {
+            it.isAttachedToWindow && (it.parent as? ViewGroup)?.parent === footer.parent
+        }?.let { return it }
+        val scrollLayout = footer.parent as? ViewGroup ?: return null
+        for (i in 0 until scrollLayout.childCount) {
+            val sibling = scrollLayout.getChildAt(i) as? ViewGroup ?: continue
+            if (sibling === footer) continue
+            for (j in 0 until sibling.childCount) {
+                val candidate = sibling.getChildAt(j)
+                if (isWcsNewMessageBubbleView(candidate)) {
+                    wcsBubbleWeak = WeakReference(candidate)
+                    return candidate
+                }
+            }
+        }
+        return null
+    }
+
+    private fun isWcsNewMessageBubbleView(v: View): Boolean {
+        if (v !is LinearLayout) return false
+        val g = v.gravity
+        if (g and Gravity.VERTICAL_GRAVITY_MASK != Gravity.CENTER_VERTICAL) return false
+        if (g and Gravity.HORIZONTAL_GRAVITY_MASK != Gravity.CENTER_HORIZONTAL) return false
+        var hasIcon = false
+        var hasText = false
+        for (i in 0 until v.childCount) {
+            val child = v.getChildAt(i)
+            if (!hasIcon && child.javaClass.name == "com.tencent.mm.ui.widget.imageview.WeImageView") {
+                hasIcon = true
+            }
+            if (!hasText && child is TextView) hasText = true
+            if (hasIcon && hasText) return true
+        }
+        return false
     }
 
     private fun applyScrollOverlap(refs: ChatFooterViewRefs): Int {
@@ -1680,20 +2201,12 @@ internal class FloatingChatFooterController(
         }
         val scrollList = chattingContent?.let(::findLargestScrollableList)
         val chatFooterBottom = findDescendantByClassSuffix(footerGroup, "ChatFooterBottom") as? ViewGroup
-        val mainFooterContainer = chatFooterBottom?.parent as? ViewGroup
         val rootContainer = (0 until footerGroup.childCount)
             .map(footerGroup::getChildAt)
             .filterIsInstance<ViewGroup>()
             .firstOrNull { child ->
                 child !== host && (chatFooterBottom == null || isDescendant(child, chatFooterBottom))
             }
-        val topAreaView = if (rootContainer != null && mainFooterContainer != null) {
-            (0 until rootContainer.childCount)
-                .map(rootContainer::getChildAt)
-                .firstOrNull { it !== mainFooterContainer && it.top <= mainFooterContainer.top }
-        } else {
-            null
-        }
 
         val maxHeightScroll = findDescendantByClassSuffix(footerGroup, "MaxHeightScrollView") as? ViewGroup
         val inputEditText = maxHeightScroll?.let { scroll ->
@@ -1703,6 +2216,21 @@ internal class FloatingChatFooterController(
         val inputEditPill = inputEditText?.parent as? ViewGroup
         val inputRowBar = maxHeightScroll?.let(::findInputRowBar)
         val inputRowContainer = inputRowBar?.parent as? ViewGroup
+        // The WCS panel-above layout moves ChatFooterBottom out of the input column, so the
+        // input column must be located through the input row rather than through the panel.
+        val rawPanelParent = chatFooterBottom?.parent as? ViewGroup
+        val mainFooterContainer = if (rawPanelParent != null && rawPanelParent !== rootContainer) {
+            rawPanelParent
+        } else {
+            (inputRowContainer?.parent as? ViewGroup) ?: rawPanelParent
+        }
+        val topAreaView = if (rootContainer != null && mainFooterContainer != null) {
+            (0 until rootContainer.childCount)
+                .map(rootContainer::getChildAt)
+                .firstOrNull { it !== mainFooterContainer && it.top <= mainFooterContainer.top }
+        } else {
+            null
+        }
 
         var centerSlot: View? = null
         var voiceRecordButton: Button? = null
@@ -1742,17 +2270,18 @@ internal class FloatingChatFooterController(
 
         val bottomSpacer = mainFooterContainer?.let { container ->
             val panelIndex = container.indexOfChild(chatFooterBottom)
-            if (panelIndex > 0) {
+            val panelBefore = if (panelIndex > 0) {
                 (panelIndex - 1 downTo 0).asSequence()
                     .map(container::getChildAt)
-                    .firstOrNull { view ->
-                        view !is ViewGroup &&
-                            view.id == View.NO_ID &&
-                            (view.layoutParams?.height ?: 0) in 1..64
-                    }
+                    .firstOrNull(::isBottomSpacerCandidate)
             } else {
                 null
             }
+            // When the panel was reparented to the footer root, no longer index by the panel:
+            // pick the small spacer sibling that is not the input row.
+            panelBefore ?: (container.childCount - 1 downTo 0).asSequence()
+                .map(container::getChildAt)
+                .firstOrNull { it !== inputRowContainer && it !== host && isBottomSpacerCandidate(it) }
         }
 
         return ChatFooterViewRefs(
@@ -1777,6 +2306,11 @@ internal class FloatingChatFooterController(
             chatFooterBottom = chatFooterBottom
         )
     }
+
+    private fun isBottomSpacerCandidate(view: View): Boolean =
+        view !is ViewGroup &&
+            view.id == View.NO_ID &&
+            (view.layoutParams?.height ?: 0) in 1..64
 
     private fun findInputRowBar(maxHeightScroll: View): LinearLayout? {
         var current: View? = maxHeightScroll.parent as? View
@@ -2467,25 +3001,38 @@ private fun FloatingChatFooterGlassContent(
         null
     }
 
+    val elevation = config.elevation.coerceIn(0, 16)
+    val shadowScale = elevation / 4f
     Box(modifier = Modifier.fillMaxSize()) {
         capsules.forEach { capsule ->
             val cornerDp = with(density) { capsule.cornerRadiusPx.toDp() }
             val widthDp = with(density) { capsule.width.toDp() }
             val heightDp = with(density) { capsule.height.toDp() }
             val shape = remember(cornerDp) { RoundedCornerShape(cornerDp) }
+            val shadowModifier = if (elevation > 0 && config.wcsCard) {
+                Modifier.chatLiquidGlassDropShadow(
+                    shape = shape,
+                    isDark = isDark,
+                    shadowRadius = (elevation * 2).dp,
+                    shadowAlphaLight = (0.09f * shadowScale).coerceAtMost(0.36f),
+                    shadowAlphaDark = (0.30f * shadowScale).coerceAtMost(0.60f)
+                )
+            } else {
+                Modifier.chatLiquidGlassDropShadow(
+                    shape = shape,
+                    isDark = isDark,
+                    shadowRadius = 8.dp,
+                    shadowAlphaLight = 0.09f,
+                    shadowAlphaDark = 0.30f
+                )
+            }
             Box(
                 modifier = Modifier
                     .offset { IntOffset(capsule.left, capsule.top) }
                     .width(widthDp)
                     .height(heightDp)
                     .graphicsLayer()
-                    .chatLiquidGlassDropShadow(
-                        shape = shape,
-                        isDark = isDark,
-                        shadowRadius = 8.dp,
-                        shadowAlphaLight = 0.09f,
-                        shadowAlphaDark = 0.30f
-                    )
+                    .then(shadowModifier)
             ) {
                 Box(
                     modifier = Modifier
