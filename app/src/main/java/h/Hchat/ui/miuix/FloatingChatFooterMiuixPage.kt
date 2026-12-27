@@ -122,6 +122,16 @@ internal fun FloatingChatFooterMiuixPage(
                                     sp.edit().putBoolean(FloatingChatFooterSettings.KEY_PANEL_ABOVE, it).apply()
                                 }
                             )
+                            InsetDivider()
+                            SwitchRow(
+                                checked = unifiedBar,
+                                title = "合并为整张卡片",
+                                summary = "开启后整条底栏连成一张卡片，关闭后语音、输入框、表情/加号分开显示",
+                                onCheckedChange = {
+                                    unifiedBar = it
+                                    sp.edit().putBoolean(FloatingChatFooterSettings.KEY_UNIFIED_BAR, it).apply()
+                                }
+                            )
                         } else {
                             InsetDivider()
                             SwitchRow(

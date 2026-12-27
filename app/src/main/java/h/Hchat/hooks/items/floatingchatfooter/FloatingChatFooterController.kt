@@ -1257,16 +1257,69 @@ internal class FloatingChatFooterController(
         val footer = refs.chatFooter
         val cornerPx = config.cornerRadius * density
         if (wcsPanelAbove) {
-            val card = FooterGlassCapsule(
-                left = 0,
-                top = 0,
-                right = footer.width,
-                bottom = footer.height,
-                cornerRadiusPx = cornerPx
-            )
-            val next = listOf(card)
+            // Hug the real visible content (input row, or panel + input row when expanded)
+            // instead of the whole footer: WeChat's footer keeps a blank strip above the input
+            // row (top divider area), which would make the icons sit visually low in the card.
+            val bounds = wcsCardVerticalBounds(refs, footerLeft, footerTop)
+            val cardTop = bounds?.first ?: 0
+            val cardBottom = bounds?.second ?: footer.height
+            val next: List<FooterGlassCapsule> = if (config.unifiedBar) {
+                val height = (cardBottom - cardTop).coerceAtLeast(1)
+                listOf(
+                    FooterGlassCapsule(
+                        left = 0,
+                        top = cardTop,
+                        right = footer.width,
+                        bottom = cardBottom,
+                        cornerRadiusPx = cornerPx.coerceAtMost(height / 2f)
+                    )
+                )
+            } else {
+                val split = ArrayList<FooterGlassCapsule>(4)
+                val panel = refs.chatFooterBottom?.takeIf {
+                    it.visibility == View.VISIBLE && it.height > 0
+                }
+                if (panel != null) {
+                    val pr = localBoundsInFooter(panel, footerLeft, footerTop)
+                    val pTop = pr.top.coerceAtLeast(0)
+                    val seamGapPx = (6f * density).roundToInt()
+                    val pBottom = (pr.bottom - seamGapPx).coerceAtMost(footer.height)
+                    if (pBottom > pTop + 2) {
+                        split.add(
+                            FooterGlassCapsule(
+                                left = 0,
+                                top = pTop,
+                                right = footer.width,
+                                bottom = pBottom,
+                                cornerRadiusPx = cornerPx.coerceAtMost((pBottom - pTop) / 2f)
+                            )
+                        )
+                    }
+                }
+                val inputBand = wcsInputRowBounds(refs, footerLeft, footerTop)
+                if (inputBand != null) {
+                    split.addAll(
+                        buildWcsSplitCapsules(
+                            refs = refs,
+                            config = config,
+                            density = density,
+                            footerLeft = footerLeft,
+                            footerTop = footerTop,
+                            top = inputBand.first,
+                            bottom = inputBand.second,
+                            leftLimit = 0,
+                            rightLimit = footer.width
+                        )
+                    )
+                }
+                split
+            }
             if (next != capsulesState) capsulesState = next
-            return CapsuleLayoutResult(topAnchorInWindow = footerTop, coverTopLocal = 0)
+            val anchorTop = next.minOfOrNull { it.top } ?: cardTop
+            return CapsuleLayoutResult(
+                topAnchorInWindow = footerTop + anchorTop,
+                coverTopLocal = anchorTop
+            )
         }
         val edgeInsetPx = (config.sideMargin * density).roundToInt().coerceAtLeast(0)
         val left = edgeInsetPx.coerceAtMost(footer.width / 3)
@@ -1275,6 +1328,29 @@ internal class FloatingChatFooterController(
             ?: refs.inputRowBar?.let { localBoundsInFooter(it, footerLeft, footerTop) }
         var top = inputBounds?.top ?: 0
         var bottom = inputBounds?.bottom ?: footer.height
+        if (!config.unifiedBar && inputBounds != null) {
+            val bandTop = inputBounds.top.coerceAtLeast(0)
+            val bandBottom = inputBounds.bottom.coerceAtMost(footer.height)
+            val split = buildWcsSplitCapsules(
+                refs = refs,
+                config = config,
+                density = density,
+                footerLeft = footerLeft,
+                footerTop = footerTop,
+                top = bandTop,
+                bottom = bandBottom,
+                leftLimit = left,
+                rightLimit = right
+            )
+            if (split.isNotEmpty()) {
+                if (split != capsulesState) capsulesState = split
+                val anchorTop = split.minOf { it.top }
+                return CapsuleLayoutResult(
+                    topAnchorInWindow = footerTop + anchorTop,
+                    coverTopLocal = anchorTop
+                )
+            }
+        }
         refs.topAreaView?.takeIf { isVisibleOnScreen(it) && it.height > 0 }?.let { topArea ->
             val ta = localBoundsInFooter(topArea, footerLeft, footerTop)
             if (ta.top < top) top = ta.top
@@ -1288,6 +1364,108 @@ internal class FloatingChatFooterController(
         val next = listOf(card)
         if (next != capsulesState) capsulesState = next
         return CapsuleLayoutResult(topAnchorInWindow = footerTop + top, coverTopLocal = top)
+    }
+
+    /** Bounds of the input row (without panel) in footer-local coordinates. */
+    private fun wcsInputRowBounds(
+        refs: ChatFooterViewRefs,
+        footerLeft: Int,
+        footerTop: Int
+    ): Pair<Int, Int>? {
+        val footer = refs.chatFooter
+        val column = refs.mainFooterContainer ?: refs.inputRowContainer ?: refs.inputRowBar ?: return null
+        if (column.visibility != View.VISIBLE || column.height <= 0) return null
+        val r = localBoundsInFooter(column, footerLeft, footerTop)
+        val top = r.top.coerceAtLeast(0)
+        val bottom = r.bottom.coerceAtMost(footer.height)
+        if (bottom <= top + 2) return null
+        return top to bottom
+    }
+
+    /**
+     * Split WCS card into separate glass pieces (voice / input / emoji+plus) inside the given
+     * vertical band, mirroring the classic capsule layout while keeping the WCS card geometry.
+     */
+    private fun buildWcsSplitCapsules(
+        refs: ChatFooterViewRefs,
+        config: FloatingChatFooterConfig,
+        density: Float,
+        footerLeft: Int,
+        footerTop: Int,
+        top: Int,
+        bottom: Int,
+        leftLimit: Int,
+        rightLimit: Int
+    ): List<FooterGlassCapsule> {
+        val height = (bottom - top).coerceAtLeast(1)
+        if (rightLimit <= leftLimit + 2) return emptyList()
+        val half = height / 2f
+        val radius = (config.cornerRadius * density).coerceAtMost(half)
+        val gapPx = (6f * density).roundToInt()
+        val minCapsulePx = (24f * density).roundToInt()
+
+        val voiceBtn = refs.voiceButton?.takeIf(::isVisibleOnScreen)
+        var voiceCapsule: FooterGlassCapsule? = null
+        if (voiceBtn != null) {
+            val vb = localBoundsInFooter(voiceBtn, footerLeft, footerTop)
+            val cx = (vb.left + vb.right) / 2f
+            var l = (cx - half).roundToInt().coerceAtLeast(leftLimit)
+            var r = (l + height).coerceAtMost(rightLimit)
+            l = (r - height).coerceAtLeast(leftLimit)
+            if (r - l >= minCapsulePx) {
+                voiceCapsule = FooterGlassCapsule(l, top, r, bottom, radius)
+            }
+        }
+
+        val rightControls = ArrayList<View>(2)
+        refs.emojiButton?.takeIf(::isVisibleOnScreen)?.let(rightControls::add)
+        (refs.plusButton?.takeIf(::isVisibleOnScreen)
+            ?: refs.sendButton?.takeIf(::isVisibleOnScreen))?.let(rightControls::add)
+        var rightCapsule: FooterGlassCapsule? = null
+        if (rightControls.isNotEmpty()) {
+            var minCx = Float.MAX_VALUE
+            var maxCx = -Float.MAX_VALUE
+            for (v in rightControls) {
+                val b = localBoundsInFooter(v, footerLeft, footerTop)
+                val cx = (b.left + b.right) / 2f
+                if (cx < minCx) minCx = cx
+                if (cx > maxCx) maxCx = cx
+            }
+            var l = (minCx - half).roundToInt()
+            var r = (maxCx + half).roundToInt()
+            if (l < leftLimit) {
+                r += leftLimit - l
+                l = leftLimit
+            }
+            if (r > rightLimit) {
+                l -= r - rightLimit
+                r = rightLimit
+            }
+            if (l < leftLimit) l = leftLimit
+            if (r - l >= minCapsulePx) {
+                rightCapsule = FooterGlassCapsule(l, top, r, bottom, radius)
+            }
+        }
+
+        val centerView = refs.inputEditPill?.takeIf(::isVisibleOnScreen)
+            ?: refs.voiceRecordButton?.takeIf(::isVisibleOnScreen)
+        var centerCapsule: FooterGlassCapsule? = null
+        if (centerView != null) {
+            val cr = localBoundsInFooter(centerView, footerLeft, footerTop)
+            val minLeft = (voiceCapsule?.right ?: leftLimit) + if (voiceCapsule != null) gapPx else 0
+            val maxRight = (rightCapsule?.left ?: rightLimit) - if (rightCapsule != null) gapPx else 0
+            val l = cr.left.coerceAtLeast(minLeft)
+            val r = cr.right.coerceAtMost(maxRight)
+            if (r - l >= minCapsulePx) {
+                centerCapsule = FooterGlassCapsule(l, top, r, bottom, radius)
+            }
+        }
+
+        val out = ArrayList<FooterGlassCapsule>(3)
+        voiceCapsule?.let(out::add)
+        centerCapsule?.let(out::add)
+        rightCapsule?.let(out::add)
+        return out.sortedBy { it.left }
     }
 
     private fun wcsFooterContentHeight(refs: ChatFooterViewRefs): Int {
@@ -1305,6 +1483,37 @@ internal class FloatingChatFooterController(
         val footerHeight = refs.chatFooter.height
         val panelHeight = if (panel != null && panel.visibility != View.GONE) panel.height else 0
         return (footerHeight - panelHeight).coerceAtLeast(0)
+    }
+
+    /**
+     * Vertical bounds (in footer-local coordinates) of the content the WCS card should wrap:
+     * the input column, plus the panel above it when expanded. Ignores blank spacer strips
+     * (e.g. the top divider area) so icons stay vertically centered inside the card.
+     */
+    private fun wcsCardVerticalBounds(
+        refs: ChatFooterViewRefs,
+        footerLeft: Int,
+        footerTop: Int
+    ): Pair<Int, Int>? {
+        val footer = refs.chatFooter
+        var top = Int.MAX_VALUE
+        var bottom = Int.MIN_VALUE
+        fun include(view: View?) {
+            if (view == null || view === host || view.visibility != View.VISIBLE || view.height <= 0) return
+            val r = localBoundsInFooter(view, footerLeft, footerTop)
+            if (r.top < top) top = r.top
+            if (r.bottom > bottom) bottom = r.bottom
+        }
+        val panel = refs.chatFooterBottom
+        if (panel != null && panel.visibility == View.VISIBLE && panel.height > 0) {
+            include(panel)
+        }
+        include(refs.mainFooterContainer ?: refs.inputRowContainer ?: refs.inputRowBar)
+        if (top == Int.MAX_VALUE || bottom <= top) return null
+        val clampedTop = top.coerceAtLeast(0)
+        val clampedBottom = bottom.coerceAtMost(footer.height)
+        if (clampedBottom <= clampedTop) return null
+        return clampedTop to clampedBottom
     }
 
     private fun currentWcsNavBarInset(view: View): Int {
