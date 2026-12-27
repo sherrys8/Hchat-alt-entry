@@ -1324,13 +1324,12 @@ internal class FloatingChatFooterController(
         val edgeInsetPx = (config.sideMargin * density).roundToInt().coerceAtLeast(0)
         val left = edgeInsetPx.coerceAtMost(footer.width / 3)
         val right = (footer.width - edgeInsetPx).coerceAtLeast(left + 1)
-        val inputBounds = refs.inputRowContainer?.let { localBoundsInFooter(it, footerLeft, footerTop) }
-            ?: refs.inputRowBar?.let { localBoundsInFooter(it, footerLeft, footerTop) }
-        var top = inputBounds?.top ?: 0
-        var bottom = inputBounds?.bottom ?: footer.height
-        if (!config.unifiedBar && inputBounds != null) {
-            val bandTop = inputBounds.top.coerceAtLeast(0)
-            val bandBottom = inputBounds.bottom.coerceAtMost(footer.height)
+        val inputBand = wcsInputBand(refs, footerLeft, footerTop)
+        var top = inputBand?.first ?: 0
+        var bottom = inputBand?.second ?: footer.height
+        if (!config.unifiedBar && inputBand != null) {
+            val bandTop = inputBand.first
+            val bandBottom = inputBand.second
             val split = buildWcsSplitCapsules(
                 refs = refs,
                 config = config,
@@ -1366,21 +1365,34 @@ internal class FloatingChatFooterController(
         return CapsuleLayoutResult(topAnchorInWindow = footerTop + top, coverTopLocal = top)
     }
 
-    /** Bounds of the input row (without panel) in footer-local coordinates. */
-    private fun wcsInputRowBounds(
+    /**
+     * Vertical band of the real input row (icons + edit box) in footer-local coordinates.
+     * Prefers the input row bar itself: the footer's outer column carries a blank strip above
+     * the row (top divider / padding), which would make everything look off-center.
+     */
+    private fun wcsInputBand(
         refs: ChatFooterViewRefs,
         footerLeft: Int,
         footerTop: Int
     ): Pair<Int, Int>? {
         val footer = refs.chatFooter
-        val column = refs.mainFooterContainer ?: refs.inputRowContainer ?: refs.inputRowBar ?: return null
-        if (column.visibility != View.VISIBLE || column.height <= 0) return null
-        val r = localBoundsInFooter(column, footerLeft, footerTop)
-        val top = r.top.coerceAtLeast(0)
-        val bottom = r.bottom.coerceAtMost(footer.height)
-        if (bottom <= top + 2) return null
-        return top to bottom
+        val candidates = listOfNotNull(refs.inputRowBar, refs.inputRowContainer, refs.mainFooterContainer)
+        for (view in candidates) {
+            if (view.visibility != View.VISIBLE || view.height <= 0) continue
+            val r = localBoundsInFooter(view, footerLeft, footerTop)
+            val top = r.top.coerceAtLeast(0)
+            val bottom = r.bottom.coerceAtMost(footer.height)
+            if (bottom > top + 2) return top to bottom
+        }
+        return null
     }
+
+    /** Bounds of the input row (without panel) in footer-local coordinates. */
+    private fun wcsInputRowBounds(
+        refs: ChatFooterViewRefs,
+        footerLeft: Int,
+        footerTop: Int
+    ): Pair<Int, Int>? = wcsInputBand(refs, footerLeft, footerTop)
 
     /**
      * Split WCS card into separate glass pieces (voice / input / emoji+plus) inside the given
@@ -1508,7 +1520,10 @@ internal class FloatingChatFooterController(
         if (panel != null && panel.visibility == View.VISIBLE && panel.height > 0) {
             include(panel)
         }
-        include(refs.mainFooterContainer ?: refs.inputRowContainer ?: refs.inputRowBar)
+        wcsInputBand(refs, footerLeft, footerTop)?.let { band ->
+            if (band.first < top) top = band.first
+            if (band.second > bottom) bottom = band.second
+        }
         if (top == Int.MAX_VALUE || bottom <= top) return null
         val clampedTop = top.coerceAtLeast(0)
         val clampedBottom = bottom.coerceAtMost(footer.height)
