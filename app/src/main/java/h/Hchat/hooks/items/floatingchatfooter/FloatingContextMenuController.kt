@@ -69,7 +69,8 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
-import de.robv.android.xposed.XC_MethodHook
+import h.Hchat.hooks.core.MethodHook
+import io.github.libxposed.api.XposedInterface.HookHandle
 import h.Hchat.hooks.api.core.WeChatApis
 import h.Hchat.hooks.api.message.SingleMessageMenuLocator
 import h.Hchat.hooks.core.DexInstallScheduler
@@ -117,7 +118,7 @@ internal class FloatingContextMenuController(
     private val logger: (String, Throwable?) -> Unit
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val hooks = ArrayList<XC_MethodHook.Unhook>()
+    private val hooks = ArrayList<HookHandle>()
     private val hookedMenuMethods = Collections.newSetFromMap(ConcurrentHashMap<Method, Boolean>())
     private val activeHosts = Collections.synchronizedMap(WeakHashMap<View, PopupMenuGlassSession>())
 
@@ -198,7 +199,7 @@ internal class FloatingContextMenuController(
             Integer.TYPE,
             Integer.TYPE
         )
-        val hookCallback = object : XC_MethodHook() {
+        val hookCallback = object : MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
                 if (!active) return
                 val config = currentConfig
@@ -241,7 +242,7 @@ internal class FloatingContextMenuController(
             runCatching {
                 val unhook = HookRegistry.get().hook(
                     method,
-                    object : XC_MethodHook() {
+                    object : MethodHook() {
                         override fun afterHookedMethod(param: MethodHookParam) {
                             if (!active) return
                             lastContextMenuTriggerMs = SystemClock.uptimeMillis()

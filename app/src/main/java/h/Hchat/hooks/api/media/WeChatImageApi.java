@@ -22,13 +22,9 @@ import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Locale;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicBoolean;
-
-import de.robv.android.xposed.XC_MethodHook;
-import de.robv.android.xposed.XposedBridge;
 
 /**
  * 微信图片发送 API。
@@ -333,32 +329,22 @@ public final class WeChatImageApi {
             return;
         }
         try {
-            XC_MethodHook captureConstructedManager = new XC_MethodHook() {
-                @Override
-                protected void afterHookedMethod(MethodHookParam param) {
-                    rememberMarsCdnManager(managerClass, param != null ? param.thisObject : null);
-                }
-            };
-            Set<XC_MethodHook.Unhook> unhooks = XposedBridge.hookAllConstructors(
+            HookRegistry.get().interceptAllConstructors(
                     managerClass,
-                    captureConstructedManager);
-            for (XC_MethodHook.Unhook unhook : unhooks) {
-                HookRegistry.get().add(unhook);
-            }
-            Set<XC_MethodHook.Unhook> startUnhooks = XposedBridge.hookAllMethods(
+                    "api.image.mars_cdn.ctor",
+                    chain -> {
+                        Object result = chain.proceed();
+                        rememberMarsCdnManager(managerClass, chain.getThisObject());
+                        return result;
+                    });
+            HookRegistry.get().interceptAllMethods(
                     managerClass,
                     "startC2CDownload",
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            rememberMarsCdnManager(
-                                    managerClass,
-                                    param != null ? param.thisObject : null);
-                        }
+                    "api.image.mars_cdn.download",
+                    chain -> {
+                        rememberMarsCdnManager(managerClass, chain.getThisObject());
+                        return chain.proceed();
                     });
-            for (XC_MethodHook.Unhook unhook : startUnhooks) {
-                HookRegistry.get().add(unhook);
-            }
             resolveMarsCdnManager(managerClass);
         } catch (Throwable e) {
             marsHookedManagerClasses.remove(managerClass);

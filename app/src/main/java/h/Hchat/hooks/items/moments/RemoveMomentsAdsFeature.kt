@@ -1,16 +1,14 @@
 package h.Hchat.hooks.items.moments
 
 import android.content.Context
-import de.robv.android.xposed.XC_MethodHook
-import h.Hchat.hooks.core.BaseFeature
+import h.Hchat.hooks.core.LiveHookFeature
 import h.Hchat.hooks.core.FeatureContext
 import h.Hchat.hooks.core.HookRegistry
 import h.Hchat.preferences.HchatStorage
 import h.Hchat.utils.HLog
 import h.Hchat.utils.KavaReflector
-import java.util.HashSet
 
-class RemoveMomentsAdsFeature : BaseFeature() {
+class RemoveMomentsAdsFeature : LiveHookFeature(RemoveMomentsAdsSettings.PREFS_NAME, RemoveMomentsAdsSettings.KEY_ENABLE) {
     override fun featureId(): String = ID
 
     override fun name(): String = "去除朋友圈广告"
@@ -19,15 +17,15 @@ class RemoveMomentsAdsFeature : BaseFeature() {
         registerSettingsProvider(RemoveMomentsAdsSettingsProvider())
     }
 
-    override fun onFeatureInstall(context: FeatureContext) {
+    override fun enabled(context: FeatureContext) = isEnabled(context.hostContext())
+
+    override fun installHooks(context: FeatureContext) =
         install(context.hostContext(), context.hostClassLoader())
-    }
 
     companion object {
         const val ID = "remove_moments_ads"
         private const val TAG = "[Hchat:MomentsAds]"
         private const val AD_INFO_CLASS = "com.tencent.mm.plugin.sns.storage.ADInfo"
-        private val installedLoaders = HashSet<String>()
 
         @JvmStatic
         fun isEnabled(context: Context?): Boolean {
@@ -40,31 +38,27 @@ class RemoveMomentsAdsFeature : BaseFeature() {
         }
 
         @JvmStatic
-        fun install(context: Context?, classLoader: ClassLoader?) {
-            if (context == null || classLoader == null) return
-            val key = "${classLoader.javaClass.name}@${System.identityHashCode(classLoader)}"
-            synchronized(installedLoaders) {
-                if (installedLoaders.contains(key)) return
+        fun install(context: Context?, classLoader: ClassLoader?): Boolean {
+            if (context == null || classLoader == null) return false
+            synchronized(this) {
                 val clazz = KavaReflector.loadClass(AD_INFO_CLASS, classLoader)
                 if (clazz == null) {
                     HLog.e("$TAG 未找到朋友圈广告信息类: $AD_INFO_CLASS")
-                    return
+                    return false
                 }
                 val constructor = KavaReflector.findConstructor(clazz, String::class.java)
                 if (constructor == null) {
                     HLog.e("$TAG 未找到朋友圈广告信息构造方法: $AD_INFO_CLASS(String)")
-                    return
+                    return false
                 }
-                runCatching {
-                    HookRegistry.get().hook(constructor, object : XC_MethodHook() {
-                        override fun beforeHookedMethod(param: MethodHookParam) {
-                            if (!isEnabled(context)) return
-                            param.result = null
-                        }
-                    })
-                    installedLoaders.add(key)
-                }.onFailure {
+                return runCatching {
+                    HookRegistry.get().intercept(constructor, ID) { chain ->
+                        if (isEnabled(context)) null else chain.proceed()
+                    }
+                    true
+                }.getOrElse {
                     HLog.e("$TAG Hook 朋友圈广告信息失败: ${it.message}", it)
+                    false
                 }
             }
         }

@@ -8,7 +8,6 @@ import h.Hchat.utils.KavaReflector;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Method;
 
-import de.robv.android.xposed.XC_MethodHook;
 
 /**
  * 当前微信 Activity 跟踪 API。
@@ -37,30 +36,47 @@ public final class WeChatCurrentActivityApi {
             Method onResume = KavaReflector.findDeclaredMethod(Activity.class, "onResume");
             Method onPause = KavaReflector.findDeclaredMethod(Activity.class, "onPause");
             Method onDestroy = KavaReflector.findDeclaredMethod(Activity.class, "onDestroy");
-            HookRegistry.get().hook(onResume, new XC_MethodHook() {
-                @Override
-                protected void afterHookedMethod(MethodHookParam param) {
-                    if (param.thisObject instanceof Activity) {
-                        currentActivity = new WeakReference<>((Activity) param.thisObject);
+            HookRegistry.get().intercept(onResume, "wechat.current_activity.resume", chain -> {
+                Object result = null;
+                Throwable proceedError = null;
+                try {
+                    result = chain.proceed();
+                } catch (Throwable error) {
+                    proceedError = error;
+                }
+                try {
+                    if (chain.getThisObject() instanceof Activity) {
+                        currentActivity = new WeakReference<>((Activity) chain.getThisObject());
                     }
+                } catch (Throwable ignored) {
+                }
+                if (proceedError != null) throw proceedError;
+                return result;
+            });
+            HookRegistry.get().intercept(onPause, "wechat.current_activity.pause", chain -> {
+                try {
+                    return chain.proceed();
+                } finally {
+                    clearIfCurrent(chain.getThisObject());
                 }
             });
-            XC_MethodHook clearHook = new XC_MethodHook() {
-                @Override
-                protected void afterHookedMethod(MethodHookParam param) {
-                    Activity current = currentActivity();
-                    if (current != null && current == param.thisObject) {
-                        currentActivity = new WeakReference<>(null);
-                    }
+            HookRegistry.get().intercept(onDestroy, "wechat.current_activity.destroy", chain -> {
+                try {
+                    return chain.proceed();
+                } finally {
+                    clearIfCurrent(chain.getThisObject());
                 }
-            };
-            HookRegistry.get().hook(onPause, clearHook);
-            HookRegistry.get().hook(onDestroy, clearHook);
+            });
             installed = true;
             log("当前Activity Hook已安装");
         } catch (Throwable e) {
             log("当前Activity Hook失败: " + e.getMessage());
         }
+    }
+
+    private void clearIfCurrent(Object object) {
+        Activity current = currentActivity();
+        if (current != null && current == object) currentActivity = new WeakReference<>(null);
     }
 
     public Activity currentActivity() {

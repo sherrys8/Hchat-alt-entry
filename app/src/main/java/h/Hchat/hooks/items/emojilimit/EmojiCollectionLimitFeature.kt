@@ -1,6 +1,5 @@
 package h.Hchat.hooks.items.emojilimit
 
-import de.robv.android.xposed.XC_MethodHook
 import h.Hchat.dexkit.DexMethodCache
 import h.Hchat.hooks.api.core.WeChatApis
 import h.Hchat.hooks.core.BaseFeature
@@ -54,11 +53,12 @@ class EmojiCollectionLimitFeature : BaseFeature() {
         }
 
         val config = context.configStore()
-        HookRegistry.get().hook(method, object : XC_MethodHook() {
-            override fun beforeHookedMethod(param: MethodHookParam) {
-                if (config.getBoolean(ID, KEY_ENABLED, DEFAULT_ENABLED)) param.result = EXPANDED_LIMIT
-            }
-        })
+        HookRegistry.get().intercept(method, "emoji_collection_limit.max_size") { chain ->
+            val enabled = runCatching {
+                config.getBoolean(ID, KEY_ENABLED, DEFAULT_ENABLED)
+            }.getOrDefault(DEFAULT_ENABLED)
+            if (enabled) EXPANDED_LIMIT else chain.proceed()
+        }
         if (cached == null) DexMethodCache.save(prefs, runtimeKey, CACHE_METHOD, method)
         return true
     }

@@ -1,7 +1,6 @@
 package h.Hchat.hooks.items.subscribe
 
 import android.content.Context
-import de.robv.android.xposed.XC_MethodHook
 import h.Hchat.hooks.core.BaseFeature
 import h.Hchat.hooks.core.FeatureContext
 import h.Hchat.hooks.core.HookRegistry
@@ -373,7 +372,7 @@ class RemoveSubscribeAdsFeature : BaseFeature() {
                 // 之后几百毫秒）Flutter 运行时类还没链接完，Class.forName 抛了
                 // NoClassDefFoundError。等宿主首页加载完再补几次，只在失败路径上花成本。
                 if (gateTarget == null && nativeHooks == 0 && pullHooks > 0) {
-                    scheduleGateRetry(classLoader, enabledFlag, 1)
+                    scheduleGateRetry(classLoader, enabledFlag, generation, 1)
                 }
                 val ok = pullHooks > 0 || cardGate || fetchTaskGate || frameTaskGate || serviceGate > 0 ||
                     frameGate || gateTarget != null || nativeHooks > 0
@@ -404,18 +403,16 @@ class RemoveSubscribeAdsFeature : BaseFeature() {
             var installed = 0
             for (method in methods) {
                 val ok = runCatching {
-                    HookRegistry.get().hook(method, object : XC_MethodHook() {
-                        override fun beforeHookedMethod(param: MethodHookParam) {
-                            if (!enabled()) return
-                            hits.incrementAndGet()
-                            if (pullLogged.compareAndSet(false, true)) {
-                                AdFeatureLog.boot("$TAG 拦下广告拉取 ${method.name}")
-                            } else {
-                                AdFeatureLog.event("$TAG 拦下广告拉取 ${method.name}")
-                            }
-                            param.setResult(false)
+                    HookRegistry.get().intercept(method, "subscribe_ads.pull.${method.name}") { chain ->
+                        if (!enabled()) return@intercept chain.proceed()
+                        hits.incrementAndGet()
+                        if (pullLogged.compareAndSet(false, true)) {
+                            AdFeatureLog.boot("$TAG 拦下广告拉取 ${method.name}")
+                        } else {
+                            AdFeatureLog.event("$TAG 拦下广告拉取 ${method.name}")
                         }
-                    })
+                        false
+                    }
                     true
                 }.onFailure {
                     AdFeatureLog.e("$TAG hook ${method.name} 失败: ${it.message}", it)
@@ -449,35 +446,33 @@ class RemoveSubscribeAdsFeature : BaseFeature() {
                 return false
             }
             return runCatching {
-                HookRegistry.get().hook(method, object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        if (!enabled()) return
-                        val type = (param.args.getOrNull(0) as? Int) ?: return
-                        if (type != AD_CARD_TYPE) return
-                        // 不能在这里反调原方法做统计：反射 invoke 会再次进入本 Hook 造成
-                        // 无限递归；而且原方法是一次同步 ZIDL 调用，跳过它反而省一次跨语言开销。
-                        dropped.incrementAndGet()
-                        if (cardGateLogged.compareAndSet(false, true)) {
-                            // 首次命中一并带出：①各门挂载结果 ②是谁在要 cardType=1。
-                            // 只有这道门出现在日志里时，这两条信息才决定下一步往哪修：
-                            // 栈里出现 wx.p0 / wx.g2 → 广告卡服务；只有 cy.b / px.b → 纯卡片列表；
-                            // 全是 proto/m1 → 数据来自 native 缓存。
-                            AdFeatureLog.boot(
-                                "$TAG 丢弃广告卡片列表 cardType=$type，微信 ${wechatVersion()}，" +
-                                    "挂载：$mountSummary"
-                            )
-                            AdFeatureLog.boot(
-                                "$TAG Fj($type) 调用方（${param.method.declaringClass.name}#${param.method.name}）" +
-                                    "：${callerTrace(param.method)}"
-                            )
-                        } else {
-                            AdFeatureLog.event("$TAG 丢弃广告卡片列表 cardType=$type")
-                        }
-                        // 每次返回新列表：调用方（Flutter 桥）可能对返回值做 add/clear，
-                        // 共享同一个实例会把状态带到下一次请求。
-                        param.setResult(java.util.LinkedList<Any?>())
+                HookRegistry.get().intercept(method, "subscribe_ads.card_list") { chain ->
+                    if (!enabled()) return@intercept chain.proceed()
+                    val type = (chain.args.getOrNull(0) as? Int) ?: return@intercept chain.proceed()
+                    if (type != AD_CARD_TYPE) return@intercept chain.proceed()
+                    // 不能在这里反调原方法做统计：反射 invoke 会再次进入本 Hook 造成
+                    // 无限递归；而且原方法是一次同步 ZIDL 调用，跳过它反而省一次跨语言开销。
+                    dropped.incrementAndGet()
+                    if (cardGateLogged.compareAndSet(false, true)) {
+                        // 首次命中一并带出：①各门挂载结果 ②是谁在要 cardType=1。
+                        // 只有这道门出现在日志里时，这两条信息才决定下一步往哪修：
+                        // 栈里出现 wx.p0 / wx.g2 → 广告卡服务；只有 cy.b / px.b → 纯卡片列表；
+                        // 全是 proto/m1 → 数据来自 native 缓存。
+                        AdFeatureLog.boot(
+                            "$TAG 丢弃广告卡片列表 cardType=$type，微信 ${wechatVersion()}，" +
+                                "挂载：$mountSummary"
+                        )
+                        AdFeatureLog.boot(
+                            "$TAG Fj($type) 调用方（${method.declaringClass.name}#${method.name}）" +
+                                "：${callerTrace(method)}"
+                        )
+                    } else {
+                        AdFeatureLog.event("$TAG 丢弃广告卡片列表 cardType=$type")
                     }
-                })
+                    // 每次返回新列表：调用方（Flutter 桥）可能对返回值做 add/clear，
+                    // 共享同一个实例会把状态带到下一次请求。
+                    java.util.LinkedList<Any?>()
+                }
                 true
             }.onFailure {
                 AdFeatureLog.e("$TAG hook $CARD_LIST_CLASS#$CARD_LIST_METHOD 失败: ${it.message}", it)
@@ -505,7 +500,7 @@ class RemoveSubscribeAdsFeature : BaseFeature() {
                 AdFeatureLog.event("$TAG 广告卡拉取任务 $AD_FETCH_TASK_CLASS#run 签名不匹配")
                 return false
             }
-            // void 方法：setResult(null) 即"整个 run() 不执行"。
+            // void 方法：直接返回 null 即"整个 run() 不执行"。
             return hookFirstHit(
                 method,
                 enabled,
@@ -545,20 +540,19 @@ class RemoveSubscribeAdsFeature : BaseFeature() {
             }
             val frameLogged = AtomicBoolean(false)
             return runCatching {
-                HookRegistry.get().hook(method, object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        if (!enabled()) return
-                        val owner = runCatching { serviceField.get(param.thisObject) }.getOrNull() ?: return
-                        if (!adServiceType.isInstance(owner)) return
-                        dropped.incrementAndGet()
-                        if (frameLogged.compareAndSet(false, true)) {
-                            AdFeatureLog.boot(
-                                "$TAG 丢弃广告卡帧任务 $AD_FRAME_TASK_CLASS#run（服务 $AD_CARD_SERVICE_CLASS）"
-                            )
-                        }
-                        param.setResult(null)
+                HookRegistry.get().intercept(method, "subscribe_ads.frame_task") { chain ->
+                    if (!enabled()) return@intercept chain.proceed()
+                    val owner = runCatching { serviceField.get(chain.thisObject) }.getOrNull()
+                        ?: return@intercept chain.proceed()
+                    if (!adServiceType.isInstance(owner)) return@intercept chain.proceed()
+                    dropped.incrementAndGet()
+                    if (frameLogged.compareAndSet(false, true)) {
+                        AdFeatureLog.boot(
+                            "$TAG 丢弃广告卡帧任务 $AD_FRAME_TASK_CLASS#run（服务 $AD_CARD_SERVICE_CLASS）"
+                        )
                     }
-                })
+                    null
+                }
                 true
             }.onFailure {
                 AdFeatureLog.e("$TAG hook $AD_FRAME_TASK_CLASS#run 失败: ${it.message}", it)
@@ -598,16 +592,14 @@ class RemoveSubscribeAdsFeature : BaseFeature() {
                 masterSwitch.returnType == java.lang.Boolean.TYPE
             ) {
                 val ok = runCatching {
-                    HookRegistry.get().hook(masterSwitch, object : XC_MethodHook() {
-                        override fun beforeHookedMethod(param: MethodHookParam) {
-                            if (!enabled()) return
-                            dropped.incrementAndGet()
-                            if (switchLogged.compareAndSet(false, true)) {
-                                AdFeatureLog.boot("$TAG 关闭广告卡服务总开关 $AD_CARD_BASE_CLASS#Oj")
-                            }
-                            param.setResult(false)
+                    HookRegistry.get().intercept(masterSwitch, "subscribe_ads.service_master_switch") { chain ->
+                        if (!enabled()) return@intercept chain.proceed()
+                        dropped.incrementAndGet()
+                        if (switchLogged.compareAndSet(false, true)) {
+                            AdFeatureLog.boot("$TAG 关闭广告卡服务总开关 $AD_CARD_BASE_CLASS#Oj")
                         }
-                    })
+                        false
+                    }
                     true
                 }.onFailure {
                     AdFeatureLog.e("$TAG hook $AD_CARD_BASE_CLASS#Oj 失败: ${it.message}", it)
@@ -659,17 +651,15 @@ class RemoveSubscribeAdsFeature : BaseFeature() {
             if (dispatch != null && adServiceClass != null) {
                 val ejLogged = AtomicBoolean(false)
                 val ok = runCatching {
-                    HookRegistry.get().hook(dispatch, object : XC_MethodHook() {
-                        override fun beforeHookedMethod(param: MethodHookParam) {
-                            if (!enabled()) return
-                            if (!adServiceClass.isInstance(param.args.getOrNull(0))) return
-                            dropped.incrementAndGet()
-                            if (ejLogged.compareAndSet(false, true)) {
-                                AdFeatureLog.boot("$TAG 拦下广告帧 Ej（实例 ${service}）")
-                            }
-                            param.setResult(null)
+                    HookRegistry.get().intercept(dispatch, "subscribe_ads.frame_dispatch") { chain ->
+                        if (!enabled()) return@intercept chain.proceed()
+                        if (!adServiceClass.isInstance(chain.args.getOrNull(0))) return@intercept chain.proceed()
+                        dropped.incrementAndGet()
+                        if (ejLogged.compareAndSet(false, true)) {
+                            AdFeatureLog.boot("$TAG 拦下广告帧 Ej（实例 ${service}）")
                         }
-                    })
+                        null
+                    }
                     true
                 }.onFailure {
                     AdFeatureLog.e("$TAG hook $AD_CARD_BASE_CLASS#Ej 失败: ${it.message}", it)
@@ -715,40 +705,24 @@ class RemoveSubscribeAdsFeature : BaseFeature() {
             }
             if (method.returnType != java.lang.Void.TYPE) return false
             return runCatching {
-                HookRegistry.get().hook(method, object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        if (!enabled()) return
-                        val type = (param.args.getOrNull(0) as? Int) ?: return
-                        if (type != AD_CARD_TYPE) return
-                        dropped.incrementAndGet()
-                        if (frameSubmitLogged.compareAndSet(false, true)) {
-                            AdFeatureLog.boot("$TAG 拦下广告帧提交 cardType=$type")
-                        } else {
-                            AdFeatureLog.event("$TAG 拦下广告帧提交 cardType=$type")
-                        }
-                        param.setResult(null)
+                HookRegistry.get().intercept(method, "subscribe_ads.frame_submit") { chain ->
+                    if (!enabled()) return@intercept chain.proceed()
+                    val type = (chain.args.getOrNull(0) as? Int) ?: return@intercept chain.proceed()
+                    if (type != AD_CARD_TYPE) return@intercept chain.proceed()
+                    dropped.incrementAndGet()
+                    if (frameSubmitLogged.compareAndSet(false, true)) {
+                        AdFeatureLog.boot("$TAG 拦下广告帧提交 cardType=$type")
+                    } else {
+                        AdFeatureLog.event("$TAG 拦下广告帧提交 cardType=$type")
                     }
-                })
+                    null
+                }
                 true
             }.onFailure {
                 AdFeatureLog.e("$TAG hook $JNI_CLASS#d 失败: ${it.message}", it)
             }.getOrDefault(false)
         }
 
-        /**
-         * 统一的 hook 包装：开关打开才动作，**首次命中**留一条启动期日志（只留一次，不刷屏）。
-         *
-         * 为什么首次命中要用 `AdFeatureLog.boot` 而不是 `AdFeatureLog.event`：
-         * `event` 在「记录运行日志」关闭时直接丢弃，而广告相关回调基本都发生在
-         * 冷启动/首次进页面的那几秒，用户往往是看到广告之后才去开日志 ——
-         * 于是"这一门到底有没有命中"永远看不到，只能靠猜。`boot` 会先暂存，
-         * 采集一打开就补写进缓冲，一定看得到。
-         *
-         * 注意**必须用 `setResult`**：XposedBridge 判断是否跳过原方法看的是
-         * `returnEarly` 标志，而 `returnEarly` 只有 `setResult` 会置位。
-         * 直接写 `param.result = x` 只改了字段，原方法照跑、结果被覆盖，
-         * 表现就是"日志打了、广告还在"。
-         */
         /**
          * 当前调用栈中"谁在要 cardType=1"的部分，保留**全限定类名**。
          *
@@ -761,7 +735,6 @@ class RemoveSubscribeAdsFeature : BaseFeature() {
          * 3. 所以要**只按方法名**找锚点（`Fj` 在一条栈里只出现一次），并把实际帧类名
          *    一起打出来 —— 它和 `px.b` 不一致本身就说明"有人代理了这个方法"。
          */
-        // Xposed 的 MethodHookParam.method 声明成 Member（兼容构造函数 Hook），这里跟着放宽。
         private fun callerTrace(target: Member): String = runCatching {
             val frames = Throwable().stackTrace
             val anchoredAt = frames.indexOfLast { it.methodName == target.name }
@@ -785,9 +758,10 @@ class RemoveSubscribeAdsFeature : BaseFeature() {
         private fun isHookPlumbing(frame: StackTraceElement): Boolean {
             val name = frame.className
             val method = frame.methodName
-            return name.startsWith("de.robv.android.xposed") ||
-                name.contains("XC_MethodHook") ||
-                name.contains("XposedBridge") ||
+            return name.startsWith("io.github.libxposed") ||
+                name.startsWith("h.Hchat.hooks.core.HookRegistry") ||
+                name.startsWith("h.Hchat.hooks.core.HookMonitor") ||
+                name.startsWith("h.Hchat.hooks.core.MethodHook") ||
                 name.contains("LSPosed") ||
                 method == "beforeHookedMethod" ||
                 method == "afterHookedMethod" ||
@@ -804,14 +778,12 @@ class RemoveSubscribeAdsFeature : BaseFeature() {
         ): Boolean {
             val logged = AtomicBoolean(false)
             return runCatching {
-                HookRegistry.get().hook(method, object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        if (!enabled()) return
-                        dropped.incrementAndGet()
-                        if (logged.compareAndSet(false, true)) AdFeatureLog.boot("$TAG $logText $label")
-                        param.setResult(result)
-                    }
-                })
+                HookRegistry.get().intercept(method, "subscribe_ads.first_hit.$label") { chain ->
+                    if (!enabled()) return@intercept chain.proceed()
+                    dropped.incrementAndGet()
+                    if (logged.compareAndSet(false, true)) AdFeatureLog.boot("$TAG $logText $label")
+                    result
+                }
                 true
             }.onFailure {
                 AdFeatureLog.e("$TAG hook $label 失败: ${it.message}", it)
@@ -848,20 +820,17 @@ class RemoveSubscribeAdsFeature : BaseFeature() {
                 // 丢弃却拦不住的原因。
                 val dropAll = className == AD_CARD_EVENT_CLASS
                 val ok = runCatching {
-                    HookRegistry.get().hook(method, object : XC_MethodHook() {
-                        override fun beforeHookedMethod(param: MethodHookParam) {
-                            if (!enabled()) return
-                            val key = param.args.getOrNull(0) as? String ?: return
-                            if (!dropAll && key !in AD_EVENTS) return
-                            dropped.incrementAndGet()
-                            val payload = param.args.getOrNull(1) as? String
-                            val line = "$TAG 丢弃广告事件 $key len=${payload?.length ?: 0}"
-                            if (eventGateLogged.compareAndSet(false, true)) AdFeatureLog.boot(line)
-                            else AdFeatureLog.event(line)
-                            // setResult(null) 才会置 returnEarly，原方法不执行，事件不进 JS 队列。
-                            param.setResult(null)
-                        }
-                    })
+                    HookRegistry.get().intercept(method, "subscribe_ads.event_gate.$className") { chain ->
+                        if (!enabled()) return@intercept chain.proceed()
+                        val key = chain.args.getOrNull(0) as? String ?: return@intercept chain.proceed()
+                        if (!dropAll && key !in AD_EVENTS) return@intercept chain.proceed()
+                        dropped.incrementAndGet()
+                        val payload = chain.args.getOrNull(1) as? String
+                        val line = "$TAG 丢弃广告事件 $key len=${payload?.length ?: 0}"
+                        if (eventGateLogged.compareAndSet(false, true)) AdFeatureLog.boot(line)
+                        else AdFeatureLog.event(line)
+                        null
+                    }
                     true
                 }.onFailure {
                     AdFeatureLog.e("$TAG hook $className#H1 失败: ${it.message}", it)
@@ -909,18 +878,16 @@ class RemoveSubscribeAdsFeature : BaseFeature() {
                     ) ?: continue
                     if (method.returnType != java.lang.Void.TYPE) continue
                     val ok = runCatching {
-                        HookRegistry.get().hook(method, object : XC_MethodHook() {
-                            override fun beforeHookedMethod(param: MethodHookParam) {
-                                if (!enabled()) return
-                                dropped.incrementAndGet()
-                                if (nativeGateLogged.compareAndSet(false, true)) {
-                                    AdFeatureLog.boot("$TAG 拦下 native 广告事件 $className#$name")
-                                } else {
-                                    AdFeatureLog.event("$TAG 拦下 native 广告事件 $className#$name")
-                                }
-                                param.setResult(null)
+                        HookRegistry.get().intercept(method, "subscribe_ads.native.$className.$name") { chain ->
+                            if (!enabled()) return@intercept chain.proceed()
+                            dropped.incrementAndGet()
+                            if (nativeGateLogged.compareAndSet(false, true)) {
+                                AdFeatureLog.boot("$TAG 拦下 native 广告事件 $className#$name")
+                            } else {
+                                AdFeatureLog.event("$TAG 拦下 native 广告事件 $className#$name")
                             }
-                        })
+                            null
+                        }
                         true
                     }.onFailure {
                         AdFeatureLog.e("$TAG hook $className#$name 失败: ${it.message}", it)
@@ -932,7 +899,8 @@ class RemoveSubscribeAdsFeature : BaseFeature() {
         }
 
         /** m1 的 4 个 boolean 广告方法；明文类优先，签名严格校验。 */
-        private fun locateJniMethods(loader: ClassLoader): List<Method> {            val cls = runCatching { Class.forName(JNI_CLASS, false, loader) }
+        private fun locateJniMethods(loader: ClassLoader): List<Method> {
+            val cls = runCatching { Class.forName(JNI_CLASS, false, loader) }
                 .onFailure { AdFeatureLog.e("$TAG 加载广告 native 桥失败: ${it.message}", it) }
                 .getOrNull() ?: return emptyList()
             val result = ArrayList<Method>(JNI_METHODS.size)
@@ -962,7 +930,12 @@ class RemoveSubscribeAdsFeature : BaseFeature() {
          * 可能还没完成链接，Class.forName 会抛 NoClassDefFoundError。重试只在失败路径上
          * 发生，最多 3 次，成功即停；不会重复挂拉取门，也不会重复加载已命中的出口。
          */
-        private fun scheduleGateRetry(loader: ClassLoader, enabled: () -> Boolean, attempt: Int) {
+        private fun scheduleGateRetry(
+            loader: ClassLoader,
+            enabled: () -> Boolean,
+            generation: Long,
+            attempt: Int
+        ) {
             if (attempt > 3) {
                 AdFeatureLog.boot("$TAG 下发事件门三次重试仍未命中，本进程仅保留 JSAPI 拉取门")
                 return
@@ -975,14 +948,20 @@ class RemoveSubscribeAdsFeature : BaseFeature() {
             runCatching {
                 retryExecutor.schedule({
                     try {
-                        val gate = hookEventGate(loader, enabled)
-                        val target = gate
-                            ?: if (hookNativeAdEvents(loader, enabled) > 0) "native回调" else null
-                        if (target != null) {
-                            mounted = true
-                            AdFeatureLog.boot("$TAG 下发事件门延迟命中：$target（第 $attempt 次重试）")
-                        } else {
-                            scheduleGateRetry(loader, enabled, attempt + 1)
+                        val registry = HookRegistry.get()
+                        if (!registry.isInstallationGenerationActive(generation)) return@schedule
+                        registry.withInstallationGeneration(generation) {
+                            registry.withOwner(ID) {
+                                val gate = hookEventGate(loader, enabled)
+                                val target = gate
+                                    ?: if (hookNativeAdEvents(loader, enabled) > 0) "native回调" else null
+                                if (target != null) {
+                                    mounted = true
+                                    AdFeatureLog.boot("$TAG 下发事件门延迟命中：$target（第 $attempt 次重试）")
+                                } else {
+                                    scheduleGateRetry(loader, enabled, generation, attempt + 1)
+                                }
+                            }
                         }
                     } catch (t: Throwable) {
                         AdFeatureLog.e("$TAG 事件门重试异常: ${t.message}", t)

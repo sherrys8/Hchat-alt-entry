@@ -48,6 +48,7 @@ object DexInstallScheduler {
         } else previous
         if (state.installed.get()) return@synchronized
         state.label = label
+        state.owner = registry.currentOwner() ?: state.owner ?: key
         state.stage = stage
         state.priority = priority
         state.installer = installer
@@ -98,6 +99,10 @@ object DexInstallScheduler {
         state.installed.set(true)
     }
 
+    fun cancel(key: String) = synchronized(stateLock) {
+        states.remove(key)?.let(::cancelState)
+    }
+
     /** 不等待无法中断的 DexKit 调用；它返回后由旧代次租约拒绝后续挂钩。 */
     fun cancelAll() = synchronized(stateLock) {
         val previous = states.values.toList()
@@ -144,7 +149,11 @@ object DexInstallScheduler {
                 val installer = synchronized(stateLock) {
                     if (isCurrent(key, state) && !state.installed.get()) state.installer else null
                 } ?: return
-                ok = HookRegistry.get().withInstallationGeneration(state.generation) { installer() }
+                val registry = HookRegistry.get()
+                val owner = state.owner ?: key
+                ok = registry.withInstallationGeneration(state.generation) {
+                    registry.withOwner(owner, installer)
+                }
             }
         } catch (_: CancellationException) {
             // 卸载与正在执行的定位竞争时，旧租约失效属于正常取消。
@@ -208,6 +217,7 @@ object DexInstallScheduler {
     private fun isReady(stage: Stage): Boolean = readyLevel.get() >= stage.level
 
     private class State(@Volatile var label: String, val generation: Long) {
+        @Volatile var owner: String? = null
         @Volatile var stage: Stage = Stage.BRIDGE
         @Volatile var priority: Int = 0
         @Volatile var installer: (() -> Boolean)? = null

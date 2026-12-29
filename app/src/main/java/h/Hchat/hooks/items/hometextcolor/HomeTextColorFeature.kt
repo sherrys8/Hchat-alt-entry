@@ -1,5 +1,7 @@
 package h.Hchat.hooks.items.hometextcolor
 
+import h.Hchat.hooks.core.MethodHook
+import io.github.libxposed.api.XposedInterface
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -19,8 +21,6 @@ import android.widget.Button
 import android.widget.CompoundButton
 import android.widget.EditText
 import android.widget.TextView
-import de.robv.android.xposed.XC_MethodHook
-import de.robv.android.xposed.callbacks.XCallback
 import h.Hchat.R
 import h.Hchat.dexkit.DexMethodCache
 import h.Hchat.event.Events
@@ -118,6 +118,7 @@ private class HomeTextColorRuntime(
     @Volatile private var contactsInstalled = false
     @Volatile private var preferenceInstalled = false
     @Volatile private var layoutInflaterInstalled = false
+    @Volatile private var layoutInflaterUnavailable = false
     @Volatile private var recyclerInstalled = false
     @Volatile private var recyclerPayloadInstalled = false
     @Volatile private var destroyed = false
@@ -177,7 +178,7 @@ private class HomeTextColorRuntime(
                 RowKind.PREFERENCE
             )
         }
-        if (!layoutInflaterInstalled) {
+        if (!layoutInflaterInstalled && !layoutInflaterUnavailable) {
             layoutInflaterInstalled = installLayoutInflaterHook(
                 locateLayoutInflaterFactory(runtimeKey, allowDexSearch)
             )
@@ -203,7 +204,7 @@ private class HomeTextColorRuntime(
             )
         }
         return conversationInstalled && contactsInstalled && preferenceInstalled &&
-            layoutInflaterInstalled &&
+            (layoutInflaterInstalled || layoutInflaterUnavailable) &&
             recyclerInstalled && recyclerPayloadInstalled
     }
 
@@ -345,7 +346,7 @@ private class HomeTextColorRuntime(
     private fun installAdapterHook(method: Method?, kind: RowKind): Boolean {
         if (method == null) return false
         return runCatching {
-            HookRegistry.get().hook(method, object : XC_MethodHook(XCallback.PRIORITY_HIGHEST) {
+            HookRegistry.get().hook(method, object : MethodHook(XposedInterface.PRIORITY_HIGHEST) {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     (param.args?.getOrNull(1) as? View)?.let {
                         deferredConversationRows.remove(it)
@@ -384,17 +385,23 @@ private class HomeTextColorRuntime(
         val methods = locateModernConversationMethods(runtimeKey, allowDexSearch) ?: return
         if (!modernConversationHolderInstalled) {
             modernConversationHolderInstalled = runCatching {
-                HookRegistry.get().hook(
+                HookRegistry.get().intercept(
                     methods.holder,
-                    object : XC_MethodHook(XCallback.PRIORITY_HIGHEST) {
-                        override fun afterHookedMethod(param: MethodHookParam) {
-                            if (destroyed || param.hasThrowable()) return
-                            val holder = param.args?.getOrNull(0) ?: return
-                            val row = param.args?.getOrNull(1) as? View ?: return
+                    "home_text_color.modern_conversation_holder",
+                    XposedInterface.PRIORITY_HIGHEST
+                ) { chain ->
+                    val holder = chain.getArg(0)
+                    val row = chain.getArg(1) as? View
+                    val result = chain.proceed()
+                    if (!destroyed && holder != null && row != null) {
+                        try {
                             modernConversationRows[holder] = WeakReference(row)
+                        } catch (error: Throwable) {
+                            HLog.e("[Hchat:Hook] after 回调失败: ${chain.executable}", error)
                         }
                     }
-                )
+                    result
+                }
                 true
             }.getOrElse {
                 HLog.e(
@@ -407,24 +414,34 @@ private class HomeTextColorRuntime(
         }
         if (!modernConversationBindInstalled) {
             modernConversationBindInstalled = runCatching {
-                HookRegistry.get().hook(
+                HookRegistry.get().intercept(
                     methods.bind,
-                    object : XC_MethodHook(XCallback.PRIORITY_HIGHEST) {
-                        override fun beforeHookedMethod(param: MethodHookParam) {
-                            val holder = param.args?.getOrNull(1) ?: return
-                            val row = modernConversationRows[holder]?.get() ?: return
-                            deferredConversationRows.remove(row)
-                            restoreRow(row)
-                        }
-
-                        override fun afterHookedMethod(param: MethodHookParam) {
-                            if (destroyed || param.hasThrowable()) return
-                            val holder = param.args?.getOrNull(1) ?: return
-                            val row = modernConversationRows[holder]?.get() ?: return
-                            applyBoundRow(row, RowKind.CONVERSATION)
+                    "home_text_color.modern_conversation_bind",
+                    XposedInterface.PRIORITY_HIGHEST
+                ) { chain ->
+                    val holder = chain.getArg(1)
+                    if (holder != null) {
+                        try {
+                            modernConversationRows[holder]?.get()?.let { row ->
+                                deferredConversationRows.remove(row)
+                                restoreRow(row)
+                            }
+                        } catch (error: Throwable) {
+                            HLog.e("[Hchat:Hook] before 回调失败: ${chain.executable}", error)
                         }
                     }
-                )
+                    val result = chain.proceed()
+                    if (!destroyed && holder != null) {
+                        try {
+                            modernConversationRows[holder]?.get()?.let { row ->
+                                applyBoundRow(row, RowKind.CONVERSATION)
+                            }
+                        } catch (error: Throwable) {
+                            HLog.e("[Hchat:Hook] after 回调失败: ${chain.executable}", error)
+                        }
+                    }
+                    result
+                }
                 true
             }.getOrElse {
                 HLog.e(
@@ -571,10 +588,13 @@ private class HomeTextColorRuntime(
         if (method != null) {
             DexMethodCache.save(methodPrefs, runtimeKey, CACHE_LAYOUT_INFLATER_FACTORY, method)
         } else {
-            HLog.e(
-                "$TAG 未找到唯一微信布局创建入口: count=${candidates.size} " +
-                    "methods=${candidates.joinToString(transform = ::methodDescriptor)}"
-            )
+            layoutInflaterUnavailable = true
+            if (candidates.isNotEmpty()) {
+                HLog.e(
+                    "$TAG 未找到唯一微信布局创建入口: count=${candidates.size} " +
+                        "methods=${candidates.joinToString(transform = ::methodDescriptor)}"
+                )
+            }
         }
         return method
     }
@@ -598,7 +618,7 @@ private class HomeTextColorRuntime(
     private fun installLayoutInflaterHook(method: Method?): Boolean {
         if (method == null) return false
         return runCatching {
-            HookRegistry.get().hook(method, object : XC_MethodHook(XCallback.PRIORITY_HIGHEST) {
+            HookRegistry.get().hook(method, object : MethodHook(XposedInterface.PRIORITY_HIGHEST) {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     if (destroyed || param.hasThrowable()) return
                     val view = param.result as? View ?: return
@@ -756,7 +776,7 @@ private class HomeTextColorRuntime(
     private fun installRecyclerAdapterHook(method: Method?, label: String): Boolean {
         if (method == null) return false
         return runCatching {
-            HookRegistry.get().hook(method, object : XC_MethodHook(XCallback.PRIORITY_HIGHEST) {
+            HookRegistry.get().hook(method, object : MethodHook(XposedInterface.PRIORITY_HIGHEST) {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     findRootView(param.args?.getOrNull(0))?.let {
                         deferredConversationRows.remove(it)

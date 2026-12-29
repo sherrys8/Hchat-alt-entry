@@ -10,9 +10,8 @@ import android.os.SystemClock
 import android.system.Os
 import android.widget.Toast
 import bsh.Interpreter
-import de.robv.android.xposed.XC_MethodHook
-import de.robv.android.xposed.XposedBridge
-import de.robv.android.xposed.XposedHelpers
+import h.Hchat.hooks.core.MethodHook
+import io.github.libxposed.api.XposedInterface
 import dalvik.system.DexClassLoader
 import h.Hchat.BuildConfig
 import h.Hchat.dexkit.DexBridgeHolder
@@ -20,6 +19,7 @@ import h.Hchat.dexkit.DexFinder
 import h.Hchat.hooks.api.core.WeChatApis
 import h.Hchat.hooks.api.runtime.WeChatVersionApi
 import h.Hchat.hooks.core.FeatureContext
+import h.Hchat.hooks.core.HookRegistry
 import h.Hchat.hooks.items.protobuf.ProtobufPacketRuntime
 import h.Hchat.hooks.items.shortvideo.FinderMediaDownloadSupport
 import h.Hchat.preferences.HchatStorage
@@ -275,6 +275,7 @@ object ScriptPluginRuntime {
         // 没有“已启用且声明 appbrand”的插件时，小程序进程不分配脚本桥、不启动加载线程。
         if (!hasEnabledAppBrandPlugin(hostAppContext)) return
         if (!initialLoadStarted.compareAndSet(false, true)) return
+        HookRegistry.get().preventHotReload("小程序脚本运行时已启动")
         appContext = hostAppContext
         runtimeProcess = PROCESS_APPBRAND
         runtimeProcessName = processName.orEmpty()
@@ -1608,6 +1609,11 @@ object ScriptPluginRuntime {
             h.Hchat.utils.HLog.e("$TAG 插件卸载回调失败: ${loaded.plugin.name} ${it.message}", it)
         }
         bridge?.unhookPlugin(pluginId)
+        runCatching {
+            withInterpreterLock(loaded.interpreter) {
+                loaded.interpreter.nameSpace?.clear()
+            }
+        }
         notifyPluginCatalogChanged()
         return Result.success(Unit)
     }
@@ -1617,6 +1623,21 @@ object ScriptPluginRuntime {
         snsPrepareCancellations.forEach { (taskId, canceled) ->
             if (taskId.startsWith(prefix)) canceled.set(true)
         }
+    }
+
+    @Synchronized
+    fun destroyForHotReload() {
+        runCatching { unloadAllPlugins() }
+        runCatching {
+            scriptRootObserver?.stopWatching()
+            scriptRootObserver = null
+        }
+        val observers = pluginDirObservers.values.toList()
+        pluginDirObservers.clear()
+        observers.forEach { runCatching { it.stopWatching() } }
+        val tasks = reloadTasks.values.toList()
+        reloadTasks.clear()
+        tasks.forEach { mainHandler.removeCallbacks(it) }
     }
 
     @Synchronized
@@ -1689,9 +1710,8 @@ object ScriptPluginRuntime {
             set("dexFinder", currentBridge.dexKit?.holder()?.dexFinder)
             set("dexBridgeHolder", currentBridge.dexKit?.holder())
             set("WeChatApisClass", WeChatApis::class.java)
-            set("XposedBridgeClass", XposedBridge::class.java)
-            set("XposedHelpersClass", XposedHelpers::class.java)
-            set("XC_MethodHookClass", XC_MethodHook::class.java)
+            set("XposedInterfaceClass", XposedInterface::class.java)
+            set("MethodHookClass", MethodHook::class.java)
             set("DexKitBridgeClass", DexKitBridge::class.java)
             set("DexFinderClass", DexFinder::class.java)
             set("DexBridgeHolderClass", DexBridgeHolder::class.java)
@@ -1706,9 +1726,8 @@ object ScriptPluginRuntime {
             set("startedAt", SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date()))
             eval(
                 """
-                import de.robv.android.xposed.XC_MethodHook;
-                import de.robv.android.xposed.XposedBridge;
-                import de.robv.android.xposed.XposedHelpers;
+                import h.Hchat.hooks.core.MethodHook;
+                import io.github.libxposed.api.XposedInterface;
                 import h.Hchat.dexkit.DexBridgeHolder;
                 import h.Hchat.dexkit.DexFinder;
                 import h.Hchat.hooks.api.core.WeChatApis;

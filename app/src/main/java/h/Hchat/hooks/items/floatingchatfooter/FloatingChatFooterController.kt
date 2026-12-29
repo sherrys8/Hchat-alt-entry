@@ -202,7 +202,7 @@ internal class FloatingChatFooterController(
     private var cachedWallpaperDrawableRef: WeakReference<Drawable>? = null
     private var cachedWallpaperBottomColor: Int? = null
 
-    // ---- WCS floating card mode ----
+    // ---- Panel above input row ----
     private var wcsPanelAboveApplied = false
     private var wcsSavedPanelParent: ViewGroup? = null
     private var wcsSavedPanelIndex = -1
@@ -832,8 +832,7 @@ internal class FloatingChatFooterController(
         wcsPanelAbove: Boolean = false
     ) {
         val density = context.resources.displayMetrics.density
-        val wcsMode = config.wcsCard
-        if (!wcsMode && !wcsPanelAbove) restoreWcsPanelSurface()
+        if (!wcsPanelAbove) restoreWcsPanelSurface()
         setClipDisabled(refs.chatFooter)
         refs.rootContainer?.let(::setClipDisabled)
         refs.mainFooterContainer?.let(::setClipDisabled)
@@ -845,7 +844,7 @@ internal class FloatingChatFooterController(
         }
 
         makeBackgroundTransparent(refs.chatFooter)
-        if (wcsMode || wcsPanelAbove) refs.topAreaView?.let(::makeBackgroundTransparent)
+        if (wcsPanelAbove) refs.topAreaView?.let(::makeBackgroundTransparent)
         refs.rootContainer?.let(::makeBackgroundTransparent)
         refs.mainFooterContainer?.let(::makeBackgroundTransparent)
         refs.inputRowContainer?.let(::makeBackgroundTransparent)
@@ -858,11 +857,11 @@ internal class FloatingChatFooterController(
         clearInputRowNativeBackgrounds(refs)
 
         val bottomPanel = refs.chatFooterBottom
-        val appPanelVisible = !wcsMode && !wcsPanelAbove && config.appPanelGlassEnabled &&
+        val appPanelVisible = !wcsPanelAbove && config.appPanelGlassEnabled &&
             bottomPanel != null &&
             isBottomPanelExpanded(bottomPanel) &&
             isAppPlusPanelVisible(bottomPanel)
-        if (wcsMode || wcsPanelAbove) {
+        if (wcsPanelAbove) {
             // The footer (input row + panel) is drawn as Compose glass, so the native panel must
             // not paint its own surface or a second glass frame.
             restoreAppPanelGlass()
@@ -915,11 +914,12 @@ internal class FloatingChatFooterController(
 
         refs.inputRowBar?.let { row ->
             val saved = savePaddingIfNeeded(row)
-            val extraSideDp = when {
-                wcsPanelAbove -> 4
-                wcsMode -> maxOf(6, config.sideMargin + 4)
-                config.unifiedBar -> maxOf(6, config.sideMargin + 2)
-                else -> maxOf(4, config.sideMargin - 2)
+            val extraSideDp = if (wcsPanelAbove) {
+                4
+            } else if (config.unifiedBar) {
+                maxOf(6, config.sideMargin + 2)
+            } else {
+                maxOf(4, config.sideMargin - 2)
             }
             val minSidePx = (extraSideDp * density).roundToInt()
             val desiredLeft = saved.left + minSidePx
@@ -3037,31 +3037,19 @@ private fun FloatingChatFooterGlassContent(
         null
     }
 
-    val elevation = config.elevation.coerceIn(0, 16)
-    val shadowScale = elevation / 4f
     Box(modifier = Modifier.fillMaxSize()) {
         capsules.forEach { capsule ->
             val cornerDp = with(density) { capsule.cornerRadiusPx.toDp() }
             val widthDp = with(density) { capsule.width.toDp() }
             val heightDp = with(density) { capsule.height.toDp() }
             val shape = remember(cornerDp) { RoundedCornerShape(cornerDp) }
-            val shadowModifier = if (elevation > 0 && config.wcsCard) {
-                Modifier.chatLiquidGlassDropShadow(
-                    shape = shape,
-                    isDark = isDark,
-                    shadowRadius = (elevation * 2).dp,
-                    shadowAlphaLight = (0.09f * shadowScale).coerceAtMost(0.36f),
-                    shadowAlphaDark = (0.30f * shadowScale).coerceAtMost(0.60f)
-                )
-            } else {
-                Modifier.chatLiquidGlassDropShadow(
-                    shape = shape,
-                    isDark = isDark,
-                    shadowRadius = 8.dp,
-                    shadowAlphaLight = 0.09f,
-                    shadowAlphaDark = 0.30f
-                )
-            }
+            val shadowModifier = Modifier.chatLiquidGlassDropShadow(
+                shape = shape,
+                isDark = isDark,
+                shadowRadius = 8.dp,
+                shadowAlphaLight = 0.09f,
+                shadowAlphaDark = 0.30f
+            )
             Box(
                 modifier = Modifier
                     .offset { IntOffset(capsule.left, capsule.top) }

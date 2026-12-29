@@ -16,7 +16,6 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
-import de.robv.android.xposed.XC_MethodHook;
 
 /**
  * 微信网络发包器缓存与发包封装。
@@ -58,14 +57,12 @@ public class WeChatNetworkDispatcher {
                 for (Method method : KavaReflector.declaredMethods(queueClass)) {
                     if (!isSendMethodCandidate(method, null) || !hookedQueueMethods.add(method)) continue;
                     try {
-                        HookRegistry.get().hook(method, new XC_MethodHook() {
-                            @Override
-                            protected void beforeHookedMethod(MethodHookParam param) {
-                                if (dispatcherInstance == null
-                                        || methodPriority(method) > methodPriority(dispatcherMethod)) {
-                                    cacheDispatcher(param.thisObject, method, "网络发包器已缓存");
-                                }
+                        HookRegistry.get().intercept(method, "wechat.network_dispatcher." + method.getName(), chain -> {
+                            if (dispatcherInstance == null
+                                    || methodPriority(method) > methodPriority(dispatcherMethod)) {
+                                cacheDispatcher(chain.getThisObject(), method, "网络发包器已缓存");
                             }
+                            return chain.proceed();
                         });
                         hooked++;
                     } catch (Throwable hookError) {

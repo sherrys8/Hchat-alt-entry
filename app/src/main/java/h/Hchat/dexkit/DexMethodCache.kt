@@ -25,10 +25,9 @@ object DexMethodCache {
         classLoader: ClassLoader,
         name: String
     ): Method? {
-        if (runtimeKey.isBlank()) return null
-        if (!ensureRuntimeKey(prefs, runtimeKey)) return null
-        val descriptor = prefs.getString(name, "")?.takeIf { it.isNotBlank() } ?: return null
-        return runCatching { DexMethod(descriptor).getMethodInstance(classLoader) }.getOrNull()
+        return read(prefs, runtimeKey, name) { descriptor ->
+            runCatching { DexMethod(descriptor).getMethodInstance(classLoader) }.getOrNull()
+        }
     }
 
     /**
@@ -43,11 +42,9 @@ object DexMethodCache {
         classLoader: ClassLoader,
         name: String
     ): Method? {
-        if (runtimeKey.isBlank()) return null
-        val cachedRuntimeKey = prefs.getString(CACHE_KEY, "").orEmpty()
-        if (!sameRuntimeAcrossProcesses(cachedRuntimeKey, runtimeKey)) return null
-        val descriptor = prefs.getString(name, "")?.takeIf { it.isNotBlank() } ?: return null
-        return runCatching { DexMethod(descriptor).getMethodInstance(classLoader) }.getOrNull()
+        return read(prefs, runtimeKey, name, crossProcess = true) { descriptor ->
+            runCatching { DexMethod(descriptor).getMethodInstance(classLoader) }.getOrNull()
+        }
     }
 
     fun save(
@@ -75,10 +72,9 @@ object DexMethodCache {
         classLoader: ClassLoader,
         name: String
     ): Constructor<*>? {
-        if (runtimeKey.isBlank()) return null
-        if (!ensureRuntimeKey(prefs, runtimeKey)) return null
-        val descriptor = prefs.getString(name, "")?.takeIf { it.isNotBlank() } ?: return null
-        return runCatching { DexMethod(descriptor).getConstructorInstance(classLoader) }.getOrNull()
+        return read(prefs, runtimeKey, name) { descriptor ->
+            runCatching { DexMethod(descriptor).getConstructorInstance(classLoader) }.getOrNull()
+        }
     }
 
     fun saveConstructor(
@@ -106,16 +102,9 @@ object DexMethodCache {
         classLoader: ClassLoader,
         name: String
     ): List<Method> {
-        if (runtimeKey.isBlank()) return emptyList()
-        if (!ensureRuntimeKey(prefs, runtimeKey)) return emptyList()
-        val descriptors = prefs.getString(name, "")?.takeIf { it.isNotBlank() } ?: return emptyList()
-        return descriptors
-            .split('\n')
-            .mapNotNull { descriptor ->
-                descriptor.takeIf { it.isNotBlank() }?.let {
-                    runCatching { DexMethod(it).getMethodInstance(classLoader) }.getOrNull()
-                }
-            }
+        return read(prefs, runtimeKey, name) { descriptors ->
+            resolveMethods(descriptors, classLoader)
+        }.orEmpty()
     }
 
     fun loadListCrossProcess(
@@ -124,10 +113,12 @@ object DexMethodCache {
         classLoader: ClassLoader,
         name: String
     ): List<Method> {
-        if (runtimeKey.isBlank()) return emptyList()
-        val cachedRuntimeKey = prefs.getString(CACHE_KEY, "").orEmpty()
-        if (!sameRuntimeAcrossProcesses(cachedRuntimeKey, runtimeKey)) return emptyList()
-        val descriptors = prefs.getString(name, "")?.takeIf { it.isNotBlank() } ?: return emptyList()
+        return read(prefs, runtimeKey, name, crossProcess = true) { descriptors ->
+            resolveMethods(descriptors, classLoader)
+        }.orEmpty()
+    }
+
+    private fun resolveMethods(descriptors: String, classLoader: ClassLoader): List<Method> {
         return descriptors
             .split('\n')
             .mapNotNull { descriptor ->
@@ -212,10 +203,28 @@ object DexMethodCache {
         return "L${name.replace('.', '/')};"
     }
 
-    private fun ensureRuntimeKey(prefs: SharedPreferences, runtimeKey: String): Boolean {
-        if (runtimeKey.isBlank()) return false
+    private inline fun <T> read(
+        prefs: SharedPreferences,
+        runtimeKey: String,
+        name: String,
+        crossProcess: Boolean = false,
+        resolve: (String) -> T?
+    ): T? {
+        if (runtimeKey.isBlank()) return null
         val cachedKey = prefs.getString(CACHE_KEY, "").orEmpty()
-        if (sameRuntime(cachedKey, runtimeKey)) return true
+        val matches = if (crossProcess) {
+            sameRuntimeAcrossProcesses(cachedKey, runtimeKey)
+        } else {
+            sameRuntime(cachedKey, runtimeKey)
+        }
+        val canRead = matches || (!crossProcess && updateRuntimeKey(prefs, runtimeKey))
+        if (!canRead) return null
+        val descriptor = prefs.getString(name, "")
+        if (descriptor.isNullOrBlank()) return null
+        return resolve(descriptor)
+    }
+
+    private fun updateRuntimeKey(prefs: SharedPreferences, runtimeKey: String): Boolean {
         val updated = runCatching {
             prefs.edit()
                 .clear()

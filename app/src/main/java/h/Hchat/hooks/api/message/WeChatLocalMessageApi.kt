@@ -1,7 +1,6 @@
 package h.Hchat.hooks.api.message
 
 import android.text.TextUtils
-import de.robv.android.xposed.XC_MethodHook
 import h.Hchat.dexkit.DexFinder
 import h.Hchat.hooks.core.HookRegistry
 import h.Hchat.hooks.api.media.WeChatInternalServices
@@ -49,15 +48,12 @@ class WeChatLocalMessageApi(
         val method = finder.localMessageCreateTimeMethod ?: return false
         synchronized(this) {
             if (createTimeHookInstalled) return true
-            HookRegistry.get().hook(method, object : XC_MethodHook() {
-                override fun beforeHookedMethod(param: MethodHookParam) {
-                    val pending = pendingCreateTime.get() ?: return
-                    val args = param.args ?: return
-                    val talker = args.getOrNull(0) as? String ?: return
-                    if (talker != pending.talker) return
-                    param.result = pending.createTime
-                }
-            })
+            HookRegistry.get().intercept(method, "wechat.local_message.create_time") { chain ->
+                val pending = pendingCreateTime.get()
+                val talker = chain.getArgs().getOrNull(0) as? String
+                if (pending != null && talker == pending.talker) pending.createTime
+                else chain.proceed()
+            }
             createTimeHookInstalled = true
         }
         return true

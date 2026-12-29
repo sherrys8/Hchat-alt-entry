@@ -1,7 +1,6 @@
 package h.Hchat.hooks.items.miniprogrambaselib
 
 import android.content.Context
-import de.robv.android.xposed.XC_MethodHook
 import h.Hchat.dexkit.DexMethodCache
 import h.Hchat.hooks.core.BaseFeature
 import h.Hchat.hooks.core.DexInstallScheduler
@@ -97,13 +96,17 @@ private class MiniProgramCompatibilityRuntime(
         return runCatching {
             val launchConstructor = locateLaunchConstructor() ?: return false
             locatePrivateOpenUrlMethod() ?: return false
-            HookRegistry.get().hook(launchConstructor, object : XC_MethodHook() {
-                override fun beforeHookedMethod(param: MethodHookParam) {
-                    if (!FakeMiniProgramBaseLibFeature.isEnabled(context.hostContext())) return
-                    if (param.args.size <= LIB_VERSION_ARG_INDEX) return
-                    param.args[LIB_VERSION_ARG_INDEX] = SPOOFED_LIB_VERSION
+            HookRegistry.get().intercept(launchConstructor, "${FakeMiniProgramBaseLibFeature.ID}.launch_ctor") { chain ->
+                if (!FakeMiniProgramBaseLibFeature.isEnabled(context.hostContext())) {
+                    return@intercept chain.proceed()
                 }
-            })
+                val args = chain.args.toTypedArray()
+                if (args.size <= LIB_VERSION_ARG_INDEX) {
+                    return@intercept chain.proceed()
+                }
+                args[LIB_VERSION_ARG_INDEX] = SPOOFED_LIB_VERSION
+                chain.proceed(args)
+            }
             installed = true
             true
         }.getOrElse {
@@ -257,15 +260,13 @@ private fun isPrivateOpenUrlMethod(method: Method): Boolean {
 }
 
 private fun hookPrivateOpenUrlMethod(method: Method, context: Context) {
-    HookRegistry.get().hook(method, object : XC_MethodHook() {
-        override fun beforeHookedMethod(param: MethodHookParam) {
-            if (!FakeMiniProgramBaseLibFeature.isEnabled(context)) return
-            val request = param.args.getOrNull(1) as? JSONObject ?: return
-            val url = request.optString("url")
-            if (!isWeChatUpdateUrl(url)) return
-            request.put("url", "")
+    HookRegistry.get().intercept(method, FakeMiniProgramBaseLibFeature.ID) { chain ->
+        if (FakeMiniProgramBaseLibFeature.isEnabled(context)) {
+            val request = chain.getArg(1) as? JSONObject
+            if (request != null && isWeChatUpdateUrl(request.optString("url"))) request.put("url", "")
         }
-    })
+        chain.proceed()
+    }
 }
 
 private fun isWeChatUpdateUrl(url: String): Boolean {

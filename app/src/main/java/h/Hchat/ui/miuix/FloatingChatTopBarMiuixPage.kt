@@ -74,7 +74,7 @@ internal fun FloatingChatTopBarMiuixPage(
                     SwitchRow(
                         checked = enabled,
                         title = "启用悬浮聊天顶栏",
-                        summary = "把聊天顶栏改成悬浮胶囊，消息可从下方滑过",
+                        summary = "在悬浮胶囊中显示会话头像和名称，消息可从下方滑过",
                         onCheckedChange = {
                             enabled = it
                             sp.edit().putBoolean(FloatingChatTopBarSettings.KEY_ENABLE, it).apply()

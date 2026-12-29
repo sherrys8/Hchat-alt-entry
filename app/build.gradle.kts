@@ -67,6 +67,7 @@ android {
             useLegacyPackaging = true
         }
         resources {
+            merges += "META-INF/xposed/*"
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
             excludes += "DebugProbesKt.bin"
             excludes += "META-INF/*.version"
@@ -96,7 +97,8 @@ kotlin {
 }
 
 dependencies {
-    compileOnly("de.robv.android.xposed:api:82")
+    compileOnly("io.github.libxposed:api:102.0.0")
+    testImplementation("io.github.libxposed:api:102.0.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.17")
     implementation("io.github.billywei01:fastkv:3.0.1")
@@ -109,7 +111,8 @@ dependencies {
     }
     implementation("com.google.guava:guava:33.5.0-android")
     implementation("com.android.tools.smali:smali-baksmali:3.0.9")
-    implementation("com.highcapable.kavaref:kavaref-core:1.1.0")
+    implementation("com.highcapable.kavaref:kavaref-core:1.2.0")
+    implementation("com.highcapable.kavaref:kavaref-android:1.2.0")
     implementation("com.jakewharton.android.repackaged:dalvik-dx:16.0.1")
     implementation("com.linkedin.dexmaker:dexmaker:2.28.3")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")

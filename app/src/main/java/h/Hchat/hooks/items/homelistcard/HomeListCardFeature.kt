@@ -37,7 +37,8 @@ import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.PopupWindow
 import android.widget.TextView
-import de.robv.android.xposed.XC_MethodHook
+import h.Hchat.hooks.core.MethodHook
+import io.github.libxposed.api.XposedInterface.HookHandle
 import h.Hchat.hooks.api.core.WeChatApis
 import h.Hchat.hooks.core.BaseFeature
 import h.Hchat.hooks.core.FeatureContext
@@ -91,7 +92,7 @@ private class HomeListCardRuntime(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val controllers = WeakHashMap<Activity, LauncherListCardController>()
     private val contactControllers = WeakHashMap<Activity, ContactProfileCardController>()
-    private val popupHooks = ArrayList<XC_MethodHook.Unhook>()
+    private val popupHooks = ArrayList<HookHandle>()
     private val activeMenuSessions = Collections.synchronizedMap(WeakHashMap<View, PopupMenuGlassSession>())
 
     @Volatile
@@ -214,7 +215,7 @@ private class HomeListCardRuntime(
             MotionEvent::class.java
         ) ?: return
         runCatching {
-            val unhook = HookRegistry.get().hook(dispatchMethod, object : XC_MethodHook() {
+            val unhook = HookRegistry.get().hook(dispatchMethod, object : MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     if (!active) return
                     val act = param.thisObject as? Activity ?: return
@@ -278,7 +279,7 @@ private class HomeListCardRuntime(
             Integer.TYPE,
             Integer.TYPE
         )
-        val callback = object : XC_MethodHook() {
+        val callback = object : MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
                 if (!active || !config.menuEnabled) return
                 val popup = param.thisObject as? PopupWindow ?: return

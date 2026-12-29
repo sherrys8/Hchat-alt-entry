@@ -65,9 +65,7 @@ internal fun FloatingChatFooterMiuixPage(
     var appPanelBgAlpha by remember { mutableIntStateOf(initial.appPanelBgAlpha) }
     var appPanelHorizontalMargin by remember { mutableIntStateOf(initial.appPanelHorizontalMargin) }
     var appPanelVerticalMargin by remember { mutableIntStateOf(initial.appPanelVerticalMargin) }
-    var wcsCard by remember { mutableStateOf(initial.wcsCard) }
     var panelAbove by remember { mutableStateOf(initial.panelAbove) }
-    var elevation by remember { mutableIntStateOf(initial.elevation) }
 
     val listState = rememberLazyListState()
     val scrollBehavior = MiuixScrollBehavior()
@@ -103,23 +101,9 @@ internal fun FloatingChatFooterMiuixPage(
                     if (enabled) {
                         InsetDivider()
                         SwitchRow(
-                            checked = wcsCard,
-                            title = "WCS 卡片样式",
-                            summary = "沿用 WCS 的圆角卡片观感与阴影，几何仍按当前底栏控件位置计算；关闭后回到原液态胶囊样式",
-                            onCheckedChange = {
-                                wcsCard = it
-                                sp.edit().putBoolean(FloatingChatFooterSettings.KEY_WCS_CARD, it).apply()
-                            }
-                        )
-                        InsetDivider()
-                        SwitchRow(
                             checked = unifiedBar,
-                            title = if (wcsCard) "合并为整张卡片" else "合并为整条胶囊",
-                            summary = if (wcsCard) {
-                                "开启后整条底栏连成一张卡片，关闭后语音、输入框、表情/加号分开显示"
-                            } else {
-                                "开启后整排按钮连成一条，关闭后分开显示"
-                            },
+                            title = "合并为整条胶囊",
+                            summary = "开启后整排按钮连成一条，关闭后语音、输入框、表情/加号分开显示",
                             onCheckedChange = {
                                 unifiedBar = it
                                 sp.edit().putBoolean(FloatingChatFooterSettings.KEY_UNIFIED_BAR, it).apply()
@@ -129,7 +113,7 @@ internal fun FloatingChatFooterMiuixPage(
                         SwitchRow(
                             checked = panelAbove,
                             title = "面板显示在输入框上方",
-                            summary = "表情和工具面板从输入框上沿展开，与底栏共用同一套卡片；钩子不可用时自动回退到下方",
+                            summary = "表情和工具面板从输入框上沿展开；钩子不可用时自动回退到下方",
                             onCheckedChange = {
                                 panelAbove = it
                                 sp.edit().putBoolean(FloatingChatFooterSettings.KEY_PANEL_ABOVE, it).apply()
@@ -275,21 +259,6 @@ internal fun FloatingChatFooterMiuixPage(
                                 sp.edit().putInt(FloatingChatFooterSettings.KEY_SIDE_MARGIN, sideMargin).apply()
                             }
                         )
-                        if (wcsCard) {
-                            InsetDivider()
-                            FloatingFooterSliderRow(
-                                label = "阴影强度 ${elevation}dp",
-                                value = elevation,
-                                valueRange = FloatingChatFooterSettings.MIN_ELEVATION..FloatingChatFooterSettings.MAX_ELEVATION,
-                                keyPoints = listOf(0f, 4f, 8f, 12f, 16f),
-                                onValueChange = {
-                                    elevation = FloatingChatFooterSettings.normalizeElevation(it)
-                                },
-                                onValueChangeFinished = {
-                                    sp.edit().putInt(FloatingChatFooterSettings.KEY_ELEVATION, elevation).apply()
-                                }
-                            )
-                        }
                         InsetDivider()
                         FloatingFooterSliderRow(
                             label = "输入框左内边距 ${inputPaddingLeft}dp",
@@ -333,9 +302,7 @@ internal fun FloatingChatFooterMiuixPage(
                                 sideMargin = FloatingChatFooterSettings.DEFAULT_SIDE_MARGIN
                                 inputPaddingLeft = FloatingChatFooterSettings.DEFAULT_INPUT_PADDING_LEFT
                                 inputPaddingRight = FloatingChatFooterSettings.DEFAULT_INPUT_PADDING_RIGHT
-                                wcsCard = FloatingChatFooterSettings.DEFAULT_WCS_CARD
                                 panelAbove = FloatingChatFooterSettings.DEFAULT_PANEL_ABOVE
-                                elevation = FloatingChatFooterSettings.DEFAULT_ELEVATION
                             }
                         )
                     }

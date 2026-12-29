@@ -1,20 +1,21 @@
 package h.Hchat.hooks.items.miniprogramsplashad
 
 import android.content.Context
-import de.robv.android.xposed.XC_MethodHook
 import h.Hchat.dexkit.DexMethodCache
-import h.Hchat.hooks.core.BaseFeature
 import h.Hchat.hooks.core.DexInstallScheduler
 import h.Hchat.hooks.core.FeatureContext
 import h.Hchat.hooks.core.HookRegistry
+import h.Hchat.hooks.core.LiveHookFeature
 import h.Hchat.preferences.HchatStorage
 import h.Hchat.utils.HLog
 import org.luckypray.dexkit.query.FindMethod
 import org.luckypray.dexkit.query.matchers.MethodMatcher
 import java.lang.reflect.Method
-import java.util.HashSet
 
-class SkipGlobalMiniProgramSplashAdsFeature : BaseFeature() {
+class SkipGlobalMiniProgramSplashAdsFeature : LiveHookFeature(
+    SkipGlobalMiniProgramSplashAdsSettings.PREFS_NAME,
+    SkipGlobalMiniProgramSplashAdsSettings.KEY_ENABLE
+) {
     private var runtime: SkipGlobalMiniProgramSplashAdsRuntime? = null
 
     override fun featureId(): String = ID
@@ -25,16 +26,27 @@ class SkipGlobalMiniProgramSplashAdsFeature : BaseFeature() {
         registerSettingsProvider(SkipGlobalMiniProgramSplashAdsSettingsProvider())
     }
 
-    override fun onFeatureInstall(context: FeatureContext) {
+    override fun enabled(context: FeatureContext): Boolean = isEnabled(context.hostContext())
+
+    override fun installHooks(context: FeatureContext): Boolean {
         runtime = SkipGlobalMiniProgramSplashAdsRuntime(context, ::logFeatureError)
-        DexInstallScheduler.schedule(
-            ID,
-            name(),
-            stage = DexInstallScheduler.Stage.BRIDGE,
-            priority = -100
-        ) {
-            runtime?.install() == true
+        if (!installCached(context.hostContext(), context.hostClassLoader())) {
+            DexInstallScheduler.schedule(
+                ID,
+                name(),
+                stage = DexInstallScheduler.Stage.BRIDGE,
+                priority = -100
+            ) {
+                if (!isEnabled(context.hostContext())) return@schedule true
+                runtime?.install() == true
+            }
         }
+        return true
+    }
+
+    override fun onHooksDisabled(context: FeatureContext) {
+        DexInstallScheduler.cancel(ID)
+        runtime = null
     }
 
     private fun logFeatureError(message: String, throwable: Throwable?) {
@@ -47,7 +59,6 @@ class SkipGlobalMiniProgramSplashAdsFeature : BaseFeature() {
         internal const val CACHE_PREFS_NAME =
             "Hchat_skip_global_mini_program_splash_ads_method_cache"
         internal const val CACHE_SPLASH_AD_CHECK_METHOD = "splash_ad_check_method"
-        private val installedLoaders = HashSet<String>()
 
         @JvmStatic
         fun isEnabled(context: Context?): Boolean {
@@ -71,16 +82,14 @@ class SkipGlobalMiniProgramSplashAdsFeature : BaseFeature() {
                 stage = DexInstallScheduler.Stage.EARLY,
                 priority = -100
             ) {
-                installAppBrandProcessHook(context, classLoader)
+                installCached(context, classLoader)
             }
         }
 
         @JvmStatic
-        fun installAppBrandProcessHook(context: Context?, classLoader: ClassLoader?): Boolean {
+        fun installCached(context: Context?, classLoader: ClassLoader?): Boolean {
             if (context == null || classLoader == null) return false
-            val loaderKey = "${classLoader.javaClass.name}@${System.identityHashCode(classLoader)}"
-            synchronized(installedLoaders) {
-                if (loaderKey in installedLoaders) return true
+            synchronized(this) {
                 val prefs = DexMethodCache.prefs(context, CACHE_PREFS_NAME)
                 val runtimeKey = DexMethodCache.runtimeKey(context, classLoader)
                 val method = DexMethodCache.loadCrossProcess(
@@ -91,10 +100,9 @@ class SkipGlobalMiniProgramSplashAdsFeature : BaseFeature() {
                 )?.takeIf(::isSplashAdCheckMethod) ?: return false
                 return runCatching {
                     hookSplashAdCheckMethod(method, context)
-                    installedLoaders.add(loaderKey)
                     true
                 }.getOrElse {
-                    HLog.e("$TAG 小程序进程开屏广告 Hook 安装失败: ${it.message}", it)
+                    HLog.e("$TAG 开屏广告缓存 Hook 安装失败: ${it.message}", it)
                     false
                 }
             }
@@ -190,11 +198,7 @@ private fun isSplashAdCheckMethod(method: Method): Boolean {
 }
 
 private fun hookSplashAdCheckMethod(method: Method, context: Context) {
-    HookRegistry.get().hook(method, object : XC_MethodHook() {
-        override fun beforeHookedMethod(param: MethodHookParam) {
-            if (SkipGlobalMiniProgramSplashAdsFeature.isEnabled(context)) {
-                param.result = false
-            }
-        }
-    })
+    HookRegistry.get().intercept(method, SkipGlobalMiniProgramSplashAdsFeature.ID) { chain ->
+        if (SkipGlobalMiniProgramSplashAdsFeature.isEnabled(context)) false else chain.proceed()
+    }
 }

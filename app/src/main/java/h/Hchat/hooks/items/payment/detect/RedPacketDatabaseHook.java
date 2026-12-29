@@ -1,5 +1,6 @@
 package h.Hchat.hooks.items.payment.detect;
 
+import h.Hchat.hooks.core.MethodHook;
 import android.content.ContentValues;
 import android.text.TextUtils;
 
@@ -10,7 +11,6 @@ import h.Hchat.utils.KavaReflector;
 
 import java.lang.reflect.Method;
 
-import de.robv.android.xposed.XC_MethodHook;
 
 /**
  * 数据库插入兜底监听。
@@ -81,7 +81,7 @@ public class RedPacketDatabaseHook {
                 }
                 if (!hasContentValuesArg(method)) continue;
 
-                HookRegistry.get().hook(method, new XC_MethodHook() {
+                HookRegistry.get().hook(method, new MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
                         ContentValues values = findContentValuesArg(param.args);

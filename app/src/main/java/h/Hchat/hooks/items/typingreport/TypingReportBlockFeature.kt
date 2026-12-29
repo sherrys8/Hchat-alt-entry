@@ -1,19 +1,23 @@
 package h.Hchat.hooks.items.typingreport
 
-import de.robv.android.xposed.XC_MethodHook
+import android.content.Context
 import h.Hchat.dexkit.DexMethodCache
 import h.Hchat.event.Events
-import h.Hchat.hooks.core.BaseFeature
 import h.Hchat.hooks.core.DexInstallScheduler
 import h.Hchat.hooks.core.FeatureContext
 import h.Hchat.hooks.core.HookRegistry
+import h.Hchat.hooks.core.LiveHookFeature
 import h.Hchat.preferences.HchatStorage
+import org.luckypray.dexkit.DexKitBridge
 import org.luckypray.dexkit.query.FindMethod
 import org.luckypray.dexkit.query.matchers.MethodMatcher
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 
-class TypingReportBlockFeature : BaseFeature() {
+class TypingReportBlockFeature : LiveHookFeature(
+    TypingReportBlockSettings.PREFS_NAME,
+    TypingReportBlockSettings.KEY_ENABLE
+) {
     private var hooker: TypingReportBlockHooker? = null
 
     override fun featureId(): String = ID
@@ -22,21 +26,31 @@ class TypingReportBlockFeature : BaseFeature() {
 
     override fun onFeatureInit(context: FeatureContext) {
         registerSettingsProvider(TypingReportBlockSettingsProvider())
-    }
-
-    override fun onFeatureInstall(context: FeatureContext) {
-        hooker = TypingReportBlockHooker(context, ::logFeatureError)
-        if (hooker?.install(allowDexSearch = false) != true) {
-            scheduleInstall()
-        }
         subscribe(Events.DexReady::class.java) {
-            scheduleInstall()
+            if (isEnabled(context.hostContext())) scheduleInstall(context)
         }
     }
 
-    private fun scheduleInstall() {
+    override fun enabled(context: FeatureContext): Boolean = isEnabled(context.hostContext())
+
+    override fun installHooks(context: FeatureContext): Boolean {
+        val current = TypingReportBlockHooker(context.hostContext(), context.hostClassLoader(), ::logFeatureError)
+        hooker = current
+        if (!current.install()) {
+            scheduleInstall(context)
+        }
+        return true
+    }
+
+    override fun onHooksDisabled(context: FeatureContext) {
+        DexInstallScheduler.cancel(ID)
+        hooker = null
+    }
+
+    private fun scheduleInstall(context: FeatureContext) {
         DexInstallScheduler.schedule(ID, name()) {
-            hooker?.install(allowDexSearch = true) == true
+            if (!isEnabled(context.hostContext())) return@schedule true
+            hooker?.install(context.dexKitBridge()) == true
         }
     }
 
@@ -46,19 +60,19 @@ class TypingReportBlockFeature : BaseFeature() {
 
     companion object {
         const val ID = "block_typing_report"
+
+        fun isEnabled(context: Context): Boolean = HchatStorage.preferences(context, TypingReportBlockSettings.PREFS_NAME)
+            .getBoolean(TypingReportBlockSettings.KEY_ENABLE, TypingReportBlockSettings.DEFAULT_ENABLE)
     }
 }
 
 private class TypingReportBlockHooker(
-    private val context: FeatureContext,
+    private val context: Context,
+    private val loader: ClassLoader,
     private val logger: (String, Throwable?) -> Unit
 ) {
-    private val settingsPrefs = HchatStorage.preferences(
-        context.hostContext(),
-        TypingReportBlockSettings.PREFS_NAME
-    )
     private val methodPrefs = DexMethodCache.prefs(
-        context.hostContext(),
+        context,
         "Hchat_block_typing_report_method_cache"
     )
 
@@ -66,17 +80,13 @@ private class TypingReportBlockHooker(
     private var installed = false
 
     @Synchronized
-    fun install(allowDexSearch: Boolean): Boolean {
+    fun install(bridge: DexKitBridge? = null): Boolean {
         if (installed) return true
-        val method = locateSendTypingMethod(allowDexSearch) ?: return false
+        val method = locateSendTypingMethod(bridge) ?: return false
         return runCatching {
-            HookRegistry.get().hook(method, object : XC_MethodHook() {
-                override fun beforeHookedMethod(param: MethodHookParam) {
-                    if (isEnabled()) {
-                        param.result = null
-                    }
-                }
-            })
+            HookRegistry.get().intercept(method, TypingReportBlockFeature.ID) { chain ->
+                if (TypingReportBlockFeature.isEnabled(context)) null else chain.proceed()
+            }
             installed = true
             true
         }.getOrElse {
@@ -85,22 +95,14 @@ private class TypingReportBlockHooker(
         }
     }
 
-    private fun locateSendTypingMethod(allowDexSearch: Boolean): Method? {
+    private fun locateSendTypingMethod(bridge: DexKitBridge?): Method? {
         val cacheKey = methodCacheKey()
-        val cached = DexMethodCache.load(
-            methodPrefs,
-            cacheKey,
-            context.hostClassLoader(),
-            CACHE_SEND_TYPING_METHOD
-        )
-        if (cached != null) {
-            if (isSendTypingMethod(cached)) return cached
-            DexMethodCache.clear(methodPrefs, cacheKey, CACHE_SEND_TYPING_METHOD)
-        }
-        if (!allowDexSearch) return null
+        val cached = DexMethodCache.loadCrossProcess(methodPrefs, cacheKey, loader, CACHE_SEND_TYPING_METHOD)
+        if (cached != null && isSendTypingMethod(cached)) return cached
+        if (bridge == null) return null
 
         val candidates = runCatching {
-            context.dexKitBridge().findMethod(
+            bridge.findMethod(
                 FindMethod().apply {
                     matcher(
                         MethodMatcher().apply {
@@ -109,7 +111,7 @@ private class TypingReportBlockHooker(
                     )
                 }
             ).mapNotNull { data ->
-                runCatching { data.getMethodInstance(context.hostClassLoader()) }.getOrNull()
+                runCatching { data.getMethodInstance(loader) }.getOrNull()
             }.filter(::isSendTypingMethod)
                 .distinctBy { it.toGenericString() }
         }.getOrElse {
@@ -139,15 +141,8 @@ private class TypingReportBlockHooker(
             !Modifier.isAbstract(method.modifiers)
     }
 
-    private fun isEnabled(): Boolean {
-        return settingsPrefs.getBoolean(
-            TypingReportBlockSettings.KEY_ENABLE,
-            TypingReportBlockSettings.DEFAULT_ENABLE
-        )
-    }
-
     private fun methodCacheKey(): String {
-        return DexMethodCache.runtimeKey(context.hostContext(), context.hostClassLoader())
+        return DexMethodCache.runtimeKey(context, loader)
             .takeIf { it.isNotBlank() }
             ?.let { "$it|$CACHE_SCHEMA" }
             .orEmpty()

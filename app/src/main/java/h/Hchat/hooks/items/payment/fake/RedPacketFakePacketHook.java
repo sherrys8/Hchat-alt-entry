@@ -18,7 +18,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
-import de.robv.android.xposed.XC_MethodHook;
+import h.Hchat.hooks.core.MethodHook;
 
 /**
  * 伪造/分裂红包发包与响应修正。
@@ -73,7 +73,7 @@ public class RedPacketFakePacketHook {
                     if (method.getParameterTypes().length != 3) continue;
                     String desc = sceneBaseClass.getName() + "#" + method;
                     if (!hookedDesc.add(desc)) continue;
-                    HookRegistry.get().hook(method, new XC_MethodHook() {
+                    HookRegistry.get().hook(method, new MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
                             handlePacketTamperBeforeDispatch(param);
@@ -119,7 +119,7 @@ public class RedPacketFakePacketHook {
         } catch (Throwable ignored) {}
     }
 
-    private void handlePacketTamperBeforeDispatch(XC_MethodHook.MethodHookParam param) {
+    private void handlePacketTamperBeforeDispatch(MethodHook.MethodHookParam param) {
         try {
             if (!settings.getBoolean(RedPacketSettings.KEY_FAKE_PACKET_ENABLE, false)) return;
             if (param == null || param.args == null || param.args.length < 2) return;
@@ -363,7 +363,7 @@ public class RedPacketFakePacketHook {
                 for (Method method : KavaReflector.declaredMethods(clazz)) {
                     if (!"onGYNetEnd".equals(method.getName())) continue;
                     if (method.getParameterTypes().length != 3) continue;
-                    HookRegistry.get().hook(method, new XC_MethodHook() {
+                    HookRegistry.get().hook(method, new MethodHook() {
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
                             fixFakePacketResponse(param.thisObject);

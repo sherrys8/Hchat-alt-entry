@@ -1,6 +1,7 @@
 package h.Hchat.hooks.items.legacychatinput
 
-import de.robv.android.xposed.XC_MethodHook
+import android.app.Application
+import android.os.Build
 import h.Hchat.hooks.core.BaseFeature
 import h.Hchat.hooks.core.FeatureContext
 import h.Hchat.hooks.core.HookRegistry
@@ -16,10 +17,10 @@ class LegacyChatInputFeature : BaseFeature() {
     }
 
     override fun onFeatureInstall(context: FeatureContext) {
-        val loadPackageParam = context.loadPackageParam()
-        val packageName = loadPackageParam.packageName ?: return
+        val packageName = context.packageReadyParam()?.packageName ?: context.hostContext().packageName ?: return
         if (!packageName.startsWith(WECHAT_PACKAGE_PREFIX)) return
-        if (loadPackageParam.processName != null && loadPackageParam.processName != packageName) return
+        val processName = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) Application.getProcessName() else null
+        if (!processName.isNullOrBlank() && processName != packageName) return
 
         val versionCode = runCatching {
             context.hostContext().packageManager.getPackageInfo(packageName, 0).versionCode
@@ -66,23 +67,21 @@ class LegacyChatInputFeature : BaseFeature() {
         val preferences = LegacyChatInputSettings.preferences(context.hostContext())
 
         runCatching {
-            HookRegistry.get().hook(readMethod, object : XC_MethodHook() {
-                override fun beforeHookedMethod(param: MethodHookParam) {
-                    val config = param.args?.firstOrNull() ?: return
+            HookRegistry.get().intercept(readMethod, "legacy_chat_input.config_read") { chain ->
+                val config = chain.args.firstOrNull()
+                val forceLegacy = config != null && runCatching {
                     val enabled = preferences.getBoolean(
                         LegacyChatInputSettings.KEY_ENABLE,
                         LegacyChatInputSettings.DEFAULT_ENABLE
                     )
-                    if (LegacyChatInputPolicy.shouldForceLegacy(
-                            enabled = enabled,
-                            versionCode = versionCode,
-                            configClassName = config.javaClass.name
-                        )
-                    ) {
-                        param.result = 0
-                    }
-                }
-            })
+                    LegacyChatInputPolicy.shouldForceLegacy(
+                        enabled = enabled,
+                        versionCode = versionCode,
+                        configClassName = config.javaClass.name
+                    )
+                }.getOrDefault(false)
+                if (forceLegacy) 0 else chain.proceed()
+            }
         }.onFailure {
             logError("安装微信原生旧版输入栏配置 Hook 失败", it)
         }

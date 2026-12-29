@@ -1,7 +1,6 @@
 package h.Hchat.hooks.items.hideavatar
 
 import android.view.View
-import de.robv.android.xposed.XC_MethodHook
 import h.Hchat.dexkit.DexMethodCache
 import h.Hchat.event.Events
 import h.Hchat.hooks.api.core.WeChatApis
@@ -71,11 +70,20 @@ private class HideChatAvatarRuntime(
             return false
         }
         return runCatching {
-            HookRegistry.get().hook(method, object : XC_MethodHook() {
-                override fun afterHookedMethod(param: MethodHookParam) {
-                    applyVisibility(param.args)
+            HookRegistry.get().intercept(method, "${HideChatAvatarFeature.ID}.bind_avatar") { chain ->
+                val args = chain.args.toTypedArray()
+                var result: Any? = null
+                var originalFailure: Throwable? = null
+                try {
+                    result = chain.proceed()
+                } catch (error: Throwable) {
+                    originalFailure = error
                 }
-            })
+                runCatching { applyVisibility(args) }
+                    .onFailure { HLog.e("$TAG 应用聊天头像可见性失败: ${it.message}", it) }
+                originalFailure?.let { throw it }
+                result
+            }
             installed = true
             true
         }.getOrElse {

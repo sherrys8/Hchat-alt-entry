@@ -34,9 +34,7 @@ data class FloatingChatFooterConfig(
     val appPanelBgAlpha: Int,
     val appPanelHorizontalMargin: Int,
     val appPanelVerticalMargin: Int,
-    val wcsCard: Boolean = true,
-    val panelAbove: Boolean = true,
-    val elevation: Int = 4
+    val panelAbove: Boolean = true
 )
 
 object FloatingChatFooterSettings {
@@ -75,9 +73,7 @@ object FloatingChatFooterSettings {
     const val KEY_APP_PANEL_HORIZONTAL_MARGIN = "app_panel_horizontal_margin"
     const val KEY_APP_PANEL_VERTICAL_MARGIN = "app_panel_vertical_margin"
 
-    const val KEY_WCS_CARD = "wcs_card"
     const val KEY_PANEL_ABOVE = "panel_above"
-    const val KEY_ELEVATION = "elevation"
 
     const val CURRENT_STYLE_VERSION = 3
 
@@ -95,9 +91,7 @@ object FloatingChatFooterSettings {
     const val DEFAULT_INPUT_PADDING_LEFT = 12
     const val DEFAULT_INPUT_PADDING_RIGHT = 12
 
-    const val DEFAULT_WCS_CARD = true
     const val DEFAULT_PANEL_ABOVE = true
-    const val DEFAULT_ELEVATION = 4
 
     const val DEFAULT_MENU_GLASS_ENABLE = false
     const val DEFAULT_MENU_LIQUID_GLASS = true
@@ -128,8 +122,6 @@ object FloatingChatFooterSettings {
     const val MAX_BOTTOM_MARGIN = 24
     const val MIN_SIDE_MARGIN = 0
     const val MAX_SIDE_MARGIN = 32
-    const val MIN_ELEVATION = 0
-    const val MAX_ELEVATION = 16
     const val MIN_INPUT_PADDING = 0
     const val MAX_INPUT_PADDING = 32
 
@@ -209,9 +201,7 @@ object FloatingChatFooterSettings {
             appPanelVerticalMargin = normalizeAppPanelMargin(
                 prefs.getInt(KEY_APP_PANEL_VERTICAL_MARGIN, DEFAULT_APP_PANEL_VERTICAL_MARGIN)
             ),
-            wcsCard = prefs.getBoolean(KEY_WCS_CARD, DEFAULT_WCS_CARD),
-            panelAbove = prefs.getBoolean(KEY_PANEL_ABOVE, DEFAULT_PANEL_ABOVE),
-            elevation = normalizeElevation(prefs.getInt(KEY_ELEVATION, DEFAULT_ELEVATION))
+            panelAbove = prefs.getBoolean(KEY_PANEL_ABOVE, DEFAULT_PANEL_ABOVE)
         )
     }
 
@@ -229,9 +219,7 @@ object FloatingChatFooterSettings {
             .putInt(KEY_SIDE_MARGIN, DEFAULT_SIDE_MARGIN)
             .putInt(KEY_INPUT_PADDING_LEFT, DEFAULT_INPUT_PADDING_LEFT)
             .putInt(KEY_INPUT_PADDING_RIGHT, DEFAULT_INPUT_PADDING_RIGHT)
-            .putBoolean(KEY_WCS_CARD, DEFAULT_WCS_CARD)
             .putBoolean(KEY_PANEL_ABOVE, DEFAULT_PANEL_ABOVE)
-            .putInt(KEY_ELEVATION, DEFAULT_ELEVATION)
             .apply()
     }
 
@@ -279,9 +267,7 @@ object FloatingChatFooterSettings {
             key == KEY_APP_PANEL_BG_ALPHA ||
             key == KEY_APP_PANEL_HORIZONTAL_MARGIN ||
             key == KEY_APP_PANEL_VERTICAL_MARGIN ||
-            key == KEY_WCS_CARD ||
-            key == KEY_PANEL_ABOVE ||
-            key == KEY_ELEVATION
+            key == KEY_PANEL_ABOVE
     }
 
     fun isMenuPreferenceKey(key: String?): Boolean {
@@ -301,7 +287,6 @@ object FloatingChatFooterSettings {
     fun normalizeCornerRadius(value: Int): Int = value.coerceIn(MIN_CORNER_RADIUS, MAX_CORNER_RADIUS)
     fun normalizeBottomMargin(value: Int): Int = value.coerceIn(MIN_BOTTOM_MARGIN, MAX_BOTTOM_MARGIN)
     fun normalizeSideMargin(value: Int): Int = value.coerceIn(MIN_SIDE_MARGIN, MAX_SIDE_MARGIN)
-    fun normalizeElevation(value: Int): Int = value.coerceIn(MIN_ELEVATION, MAX_ELEVATION)
     fun normalizeInputPadding(value: Int): Int = value.coerceIn(MIN_INPUT_PADDING, MAX_INPUT_PADDING)
     fun normalizeMenuCornerRadius(value: Int): Int =
         value.coerceIn(MIN_MENU_CORNER_RADIUS, MAX_MENU_CORNER_RADIUS)

@@ -1,5 +1,6 @@
 package h.Hchat.hooks.api.runtime;
 
+import io.github.libxposed.api.XposedInterface;
 import android.content.ContentValues;
 import android.database.Cursor;
 import android.text.TextUtils;
@@ -11,11 +12,11 @@ import h.Hchat.utils.KavaReflector;
 
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
-import de.robv.android.xposed.XC_MethodHook;
 
 /**
  * 微信 SqliteDB wrapper 变更与查询监听 API。
@@ -258,26 +259,13 @@ public final class WeChatDatabaseListenerApi {
                 continue;
             }
             try {
-                HookRegistry.get().hook(method, new XC_MethodHook(de.robv.android.xposed.callbacks.XCallback.PRIORITY_LOWEST) {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        if (query) {
-                            if (enterQuery()) transformQuery(param.args);
-                        } else {
-                            enterMutation();
-                            normalizeLegacyMsgSource(operation, param.thisObject, param.args);
-                        }
-                    }
-
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        if (query) {
-                            leaveQuery();
-                        } else if (leaveMutation()) {
-                            dispatchIfSuccessful(operation, method, param.args, param.getResult());
-                        }
-                    }
-                });
+                if (query) {
+                    HookRegistry.get().intercept(method, "database.query", XposedInterface.PRIORITY_LOWEST,
+                            this::interceptQuery);
+                } else {
+                    HookRegistry.get().intercept(method, "database.write", XposedInterface.PRIORITY_LOWEST,
+                            chain -> interceptMutation(chain, operation, method));
+                }
                 hookedMethods.add(method);
                 if (allowObfuscatedWrapperMethod && operation != null) {
                     hookedWrapperMutationMethods.add(method);
@@ -318,18 +306,28 @@ public final class WeChatDatabaseListenerApi {
         }
     }
 
-    private void transformQuery(Object[] args) {
-        if (args == null || queryInterceptors.isEmpty()) return;
+    private Object interceptQuery(XposedInterface.Chain chain) throws Throwable {
+        if (queryInterceptors.isEmpty()) return chain.proceed();
+        boolean outermost = enterQuery();
+        try {
+            Object[] changed = outermost ? transformQuery(chain.getArgs()) : null;
+            return changed == null ? chain.proceed() : chain.proceed(changed);
+        } finally {
+            leaveQuery();
+        }
+    }
+
+    private Object[] transformQuery(List<Object> args) {
         int sqlIndex = -1;
-        for (int i = 0; i < args.length; i++) {
-            if (args[i] instanceof String) {
-                sqlIndex = i;
+        for (int index = 0; index < args.size(); index++) {
+            if (args.get(index) instanceof String) {
+                sqlIndex = index;
                 break;
             }
         }
-        if (sqlIndex < 0) return;
-        String sql = (String) args[sqlIndex];
-        if (TextUtils.isEmpty(sql)) return;
+        if (sqlIndex < 0) return null;
+        String sql = (String) args.get(sqlIndex);
+        if (TextUtils.isEmpty(sql)) return null;
         String rewritten = sql;
         for (QueryInterceptor interceptor : queryInterceptors) {
             try {
@@ -339,24 +337,34 @@ public final class WeChatDatabaseListenerApi {
                 log("数据库查询拦截器异常: " + error.getMessage());
             }
         }
-        if (!rewritten.equals(sql)) args[sqlIndex] = rewritten;
+        if (rewritten.equals(sql)) return null;
+        Object[] changed = args.toArray();
+        changed[sqlIndex] = rewritten;
+        return changed;
     }
 
-    private void enterMutation() {
-        mutationDepth.set(mutationDepth.get() + 1);
-    }
-
-    private boolean leaveMutation() {
+    private Object interceptMutation(XposedInterface.Chain chain, String operation, Method method) throws Throwable {
         int depth = mutationDepth.get();
-        if (depth <= 1) {
-            mutationDepth.remove();
-            return true;
+        mutationDepth.set(depth + 1);
+        Object result;
+        try {
+            try {
+                normalizeLegacyMsgSource(operation, chain.getArgs());
+            } catch (Throwable error) {
+                log("数据库写入预处理异常: " + error.getClass().getSimpleName());
+            }
+            result = chain.proceed();
+        } finally {
+            if (depth == 0) mutationDepth.remove();
+            else mutationDepth.set(depth);
         }
-        mutationDepth.set(depth - 1);
-        return false;
+        if (depth == 0 && !listeners.isEmpty()) {
+            dispatchIfSuccessful(operation, method, chain.getArgs(), result);
+        }
+        return result;
     }
 
-    private void normalizeLegacyMsgSource(String operation, Object database, Object[] args) {
+    private void normalizeLegacyMsgSource(String operation, List<Object> args) {
         if (args == null) return;
         if (!DatabaseChange.INSERT.equals(operation) && !DatabaseChange.UPDATE.equals(operation)) return;
         ContentValues values = contentValuesArg(args);
@@ -433,7 +441,7 @@ public final class WeChatDatabaseListenerApi {
         return false;
     }
 
-    private void dispatchIfSuccessful(String operation, Method method, Object[] args, Object result) {
+    private void dispatchIfSuccessful(String operation, Method method, List<Object> args, Object result) {
         if (listeners.isEmpty() || args == null) return;
         long resultValue = resultToLong(result);
         if (DatabaseChange.INSERT.equals(operation)) {
@@ -463,7 +471,7 @@ public final class WeChatDatabaseListenerApi {
             return;
         }
         if (DatabaseChange.DELETE.equals(operation)) {
-            if (resultValue <= 0 || args.length < 3) return;
+            if (resultValue <= 0 || args.size() < 3) return;
             dispatch(new DatabaseChange(
                     operation,
                     tableArg(args),
@@ -490,9 +498,9 @@ public final class WeChatDatabaseListenerApi {
         return result instanceof Number ? ((Number) result).longValue() : 0;
     }
 
-    private String tableArg(Object[] args) {
-        if (args == null || args.length == 0) return "";
-        if (args[0] instanceof String) return (String) args[0];
+    private String tableArg(List<Object> args) {
+        if (args == null || args.isEmpty()) return "";
+        if (args.get(0) instanceof String table) return table;
         for (Object arg : args) {
             if (!(arg instanceof String)) continue;
             String value = (String) arg;
@@ -501,17 +509,17 @@ public final class WeChatDatabaseListenerApi {
         return "";
     }
 
-    private String nullColumnHackArg(Object[] args) {
+    private String nullColumnHackArg(List<Object> args) {
         if (args == null) return "";
-        for (int i = 1; i < args.length; i++) {
-            Object value = args[i];
+        for (int index = 1; index < args.size(); index++) {
+            Object value = args.get(index);
             if (value instanceof String) return (String) value;
             if (value instanceof ContentValues) return "";
         }
         return "";
     }
 
-    private ContentValues contentValuesArg(Object[] args) {
+    private ContentValues contentValuesArg(List<Object> args) {
         if (args == null) return null;
         for (Object value : args) {
             if (value instanceof ContentValues) return (ContentValues) value;
@@ -519,7 +527,7 @@ public final class WeChatDatabaseListenerApi {
         return null;
     }
 
-    private String whereClauseArg(Object[] args) {
+    private String whereClauseArg(List<Object> args) {
         if (args == null) return "";
         boolean afterValues = false;
         for (Object value : args) {
@@ -532,16 +540,16 @@ public final class WeChatDatabaseListenerApi {
         return "";
     }
 
-    private String whereClauseArgForDelete(Object[] args) {
+    private String whereClauseArgForDelete(List<Object> args) {
         if (args == null) return "";
-        for (int i = 1; i < args.length; i++) {
-            Object value = args[i];
+        for (int index = 1; index < args.size(); index++) {
+            Object value = args.get(index);
             if (value instanceof String) return (String) value;
         }
         return "";
     }
 
-    private String[] stringArrayArg(Object[] args) {
+    private String[] stringArrayArg(List<Object> args) {
         if (args == null) return null;
         Object value = null;
         for (Object arg : args) {

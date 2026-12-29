@@ -3,7 +3,6 @@ package h.Hchat.hooks.items.moments
 import android.content.ContentValues
 import android.content.SharedPreferences
 import android.database.Cursor
-import de.robv.android.xposed.XC_MethodHook
 import h.Hchat.dexkit.DexMethodCache
 import h.Hchat.hooks.core.BaseFeature
 import h.Hchat.hooks.core.FeatureContext
@@ -84,21 +83,24 @@ private class SnsAntiRecallHooker(
         for (method in KavaReflector.declaredMethods(dbClass)) {
             if (!isSnsWriteMethod(method) && !isSnsRawQueryMethod(method)) continue
             if (!hookedMethods.add(method)) continue
-            HookRegistry.get().hook(method, object : XC_MethodHook() {
-                override fun beforeHookedMethod(param: MethodHookParam) {
-                    try {
-                        if (isSnsWriteMethod(method)) {
-                            handleSnsWrite(param.thisObject, param.args, isSnsUpdateMethod(method))
-                        } else if (isSnsRawQueryMethod(method)) {
-                            if (internalQuery.get() == true) return
-                            if (!isMomentAntiRecallEnabled()) return
-                            handleSnsQuery(param.args)
+            HookRegistry.get().intercept(
+                method,
+                "${SnsAntiRecallFeature.ID}.db.${method.name}(${method.parameterCount})"
+            ) { chain ->
+                val args = chain.args.toTypedArray()
+                try {
+                    if (isSnsWriteMethod(method)) {
+                        handleSnsWrite(chain.thisObject, args, isSnsUpdateMethod(method))
+                    } else if (isSnsRawQueryMethod(method)) {
+                        if (internalQuery.get() != true && isMomentAntiRecallEnabled()) {
+                            handleSnsQuery(args)
                         }
-                    } catch (e: Throwable) {
-                        HLog.e("[Hchat:SnsAntiRecall] Hook处理失败", e)
                     }
+                } catch (e: Throwable) {
+                    HLog.e("[Hchat:SnsAntiRecall] Hook处理失败", e)
                 }
-            })
+                chain.proceed(args)
+            }
             count++
         }
         return count
@@ -191,13 +193,13 @@ private class SnsAntiRecallHooker(
         val method = findEnableFlutterSnsPageMethod() ?: return 0
         if (!hookedMethods.add(method)) return 0
         return try {
-            HookRegistry.get().hook(method, object : XC_MethodHook() {
-                override fun beforeHookedMethod(param: MethodHookParam) {
-                    if (isMomentAntiRecallEnabled() && isForceLegacyProfileEnabled()) {
-                        param.result = false
-                    }
-                }
-            })
+            HookRegistry.get().intercept(method, "${SnsAntiRecallFeature.ID}.legacy_profile") { chain ->
+                val forceLegacy = runCatching {
+                    isMomentAntiRecallEnabled() && isForceLegacyProfileEnabled()
+                }.onFailure { HLog.e("[Hchat:SnsAntiRecall] 读取旧版朋友圈主页开关失败", it) }
+                    .getOrDefault(false)
+                if (forceLegacy) false else chain.proceed()
+            }
             1
         } catch (e: Throwable) {
             HLog.e("[Hchat:SnsAntiRecall] Hook旧版朋友圈主页开关失败: ${e.message}", e)

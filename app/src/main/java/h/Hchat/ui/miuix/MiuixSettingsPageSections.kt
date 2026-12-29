@@ -499,8 +499,6 @@ import h.Hchat.ui.FeatureSettingsProvider
 import h.Hchat.ui.UIRegistry
 import h.Hchat.utils.KavaReflector
 import h.Hchat.utils.KeywordReplacementRule
-import de.robv.android.xposed.XC_MethodHook
-import de.robv.android.xposed.XposedBridge
 import org.json.JSONArray
 import org.json.JSONObject
 import top.yukonga.miuix.kmp.basic.BreadcrumbBar
@@ -1580,7 +1578,7 @@ internal fun SkipMiniProgramVideoAdsMiuixPage(
                     SwitchRow(
                         checked = enabled,
                         title = "跳过小程序视频广告",
-                        summary = "自动跳过小程序视频广告",
+                        summary = "主进程切换免重启，已打开的小程序请重载对应进程或重启微信",
                         onCheckedChange = {
                             enabled = it
                             sp.edit().putBoolean(

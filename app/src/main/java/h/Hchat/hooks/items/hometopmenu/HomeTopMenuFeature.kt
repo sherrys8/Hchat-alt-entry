@@ -10,7 +10,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.PopupWindow
 import android.widget.TextView
-import de.robv.android.xposed.XC_MethodHook
+import h.Hchat.hooks.core.MethodHook
+import io.github.libxposed.api.XposedInterface.HookHandle
 import h.Hchat.hooks.api.core.WeChatApis
 import h.Hchat.hooks.core.BaseFeature
 import h.Hchat.hooks.core.FeatureContext
@@ -55,7 +56,7 @@ private class HomeTopMenuRuntime(
     private val appContext = context.hostContext().applicationContext ?: context.hostContext()
     private val prefs = HomeTopMenuSettings.preferences(appContext)
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val hooks = ArrayList<XC_MethodHook.Unhook>()
+    private val hooks = ArrayList<HookHandle>()
     private val activeSessions = Collections.synchronizedMap(WeakHashMap<View, PopupMenuGlassSession>())
 
     @Volatile
@@ -107,7 +108,7 @@ private class HomeTopMenuRuntime(
             Integer.TYPE,
             Integer.TYPE
         )
-        val callback = object : XC_MethodHook() {
+        val callback = object : MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
                 if (!active || !currentConfig.enabled) return
                 val popup = param.thisObject as? PopupWindow ?: return

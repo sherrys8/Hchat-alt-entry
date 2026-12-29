@@ -1,8 +1,7 @@
 package h.Hchat.hooks.items.hidemenu
 
+import io.github.libxposed.api.XposedInterface
 import android.view.MenuItem
-import de.robv.android.xposed.XC_MethodHook
-import de.robv.android.xposed.callbacks.XCallback
 import h.Hchat.event.Events
 import h.Hchat.hooks.api.message.SingleMessageMenuLocator
 import h.Hchat.hooks.core.BaseFeature
@@ -80,11 +79,16 @@ private class HideChatMenuRuntime(
             return false
         }
         return runCatching {
-            HookRegistry.get().hook(method, object : XC_MethodHook(XCallback.PRIORITY_HIGHEST) {
-                override fun afterHookedMethod(param: MethodHookParam) {
-                    hideConfiguredItems(param.args?.getOrNull(0))
-                }
-            })
+            HookRegistry.get().intercept(
+                method,
+                "hide_chat_menu.menu_create",
+                XposedInterface.PRIORITY_HIGHEST
+            ) { chain ->
+                val result = chain.proceed()
+                runCatching { hideConfiguredItems(chain.args.getOrNull(0)) }
+                    .onFailure { HLog.e("隐藏聊天菜单后置回调失败", it) }
+                result
+            }
             true
         }.getOrElse {
             hookedMethods.remove(method)

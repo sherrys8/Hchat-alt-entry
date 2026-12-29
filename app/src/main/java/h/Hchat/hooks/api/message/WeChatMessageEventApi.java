@@ -16,7 +16,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 
-import de.robv.android.xposed.XC_MethodHook;
 
 /**
  * 微信消息事件 API。
@@ -69,16 +68,15 @@ public final class WeChatMessageEventApi {
                     if (parseApi.isLikelyAddMsgClass(parameterTypes[i])) addMsgArgIndexes.add(i);
                 }
                 if (addMsgArgIndexes.isEmpty()) continue;
-                HookRegistry.get().hook(method, new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        if (param.args == null) return;
-                        for (int index : addMsgArgIndexes) {
-                            if (index >= 0 && index < param.args.length && param.args[index] != null) {
-                                dispatchAddMsg(param.args[index]);
-                            }
-                        }
+                HookRegistry.get().intercept(method, "message.add", chain -> {
+                    List<Object> args = chain.getArgs();
+                    for (int offset = 0; offset < addMsgArgIndexes.size(); offset++) {
+                        int index = addMsgArgIndexes.get(offset);
+                        if (index >= args.size()) continue;
+                        Object message = args.get(index);
+                        if (message != null) dispatchAddMsg(message);
                     }
+                    return chain.proceed();
                 });
                 count++;
             }
@@ -135,12 +133,10 @@ public final class WeChatMessageEventApi {
                 || eventBus == null) {
             return;
         }
-        HookRegistry.get().hook(dexFinder.patDisplayTemplateMethod, new XC_MethodHook() {
-            @Override
-            protected void beforeHookedMethod(MethodHookParam param) {
-                if (param.args == null || param.args.length < 1) return;
-                dispatchPatMsg(param.args[0], param.args.length > 1 ? param.args[1] : null);
-            }
+        HookRegistry.get().intercept(dexFinder.patDisplayTemplateMethod, "message.pat", chain -> {
+            List<Object> args = chain.getArgs();
+            if (!args.isEmpty()) dispatchPatMsg(args.get(0), args.size() > 1 ? args.get(1) : null);
+            return chain.proceed();
         });
         patHooked = true;
         log("拍一拍事件Hook: " + dexFinder.patDisplayTemplateMethod.getDeclaringClass().getName()

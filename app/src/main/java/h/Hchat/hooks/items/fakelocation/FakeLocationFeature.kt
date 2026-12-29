@@ -1,13 +1,12 @@
 package h.Hchat.hooks.items.fakelocation
 
 import android.content.Context
-import de.robv.android.xposed.XC_MethodHook
 import h.Hchat.dexkit.DexMethodCache
 import h.Hchat.event.Events
-import h.Hchat.hooks.core.BaseFeature
 import h.Hchat.hooks.core.DexInstallScheduler
 import h.Hchat.hooks.core.FeatureContext
 import h.Hchat.hooks.core.HookRegistry
+import h.Hchat.hooks.core.LiveHookFeature
 import h.Hchat.preferences.HchatStorage
 import h.Hchat.utils.HLog
 import h.Hchat.utils.KavaReflector
@@ -17,7 +16,10 @@ import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import java.util.concurrent.ConcurrentHashMap
 
-class FakeLocationFeature : BaseFeature() {
+class FakeLocationFeature : LiveHookFeature(
+    FakeLocationSettings.PREFS_NAME,
+    FakeLocationSettings.KEY_ENABLE
+) {
     private var hooker: FakeLocationHooker? = null
 
     override fun featureId(): String = ID
@@ -26,20 +28,29 @@ class FakeLocationFeature : BaseFeature() {
 
     override fun onFeatureInit(context: FeatureContext) {
         registerSettingsProvider(FakeLocationSettingsProvider())
+        subscribe(Events.DexReady::class.java) {
+            if (isEnabled(context.hostContext())) scheduleInstall(context)
+        }
     }
 
-    override fun onFeatureInstall(context: FeatureContext) {
+    override fun enabled(context: FeatureContext): Boolean = isEnabled(context.hostContext())
+
+    override fun installHooks(context: FeatureContext): Boolean {
         hooker = FakeLocationHooker(context, ::logFeatureError)
-        scheduleInstall()
-        subscribe(Events.DexReady::class.java) { scheduleInstall() }
+        if (!installCached(context.hostContext(), context.hostClassLoader())) {
+            scheduleInstall(context)
+        }
+        return true
     }
 
-    override fun onFeatureDestroy(context: FeatureContext) {
+    override fun onHooksDisabled(context: FeatureContext) {
+        DexInstallScheduler.cancel(ID)
         hooker = null
     }
 
-    private fun scheduleInstall() {
+    private fun scheduleInstall(context: FeatureContext) {
         DexInstallScheduler.schedule(ID, name(), stage = DexInstallScheduler.Stage.BRIDGE) {
+            if (!isEnabled(context.hostContext())) return@schedule true
             hooker?.install() == true
         }
     }
@@ -61,7 +72,7 @@ class FakeLocationFeature : BaseFeature() {
         }
 
         @JvmStatic
-        fun installAppBrandProcessHook(context: Context, classLoader: ClassLoader): Boolean {
+        fun installCached(context: Context, classLoader: ClassLoader): Boolean {
             val prefs = DexMethodCache.prefs(context, CACHE_PREFS_NAME)
             val runtimeKey = DexMethodCache.runtimeKey(context, classLoader)
             val callbacks = DexMethodCache.loadListCrossProcess(
@@ -162,15 +173,11 @@ private object FakeLocationProcessHooker {
         callbacks.forEach { callback ->
             if (!hookedCallbacks.add(callback)) return@forEach
             runCatching {
-                HookRegistry.get().hook(callback, object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        runCatching {
-                            hookLocationGetters(context, param.args?.firstOrNull(), logger)
-                        }.onFailure {
-                            logger("虚拟定位运行时 Hook 失败", it)
-                        }
-                    }
-                })
+                HookRegistry.get().intercept(callback, FakeLocationFeature.ID) { chain ->
+                    runCatching { hookLocationGetters(context, chain.getArg(0), logger) }
+                        .onFailure { logger("虚拟定位运行时 Hook 失败", it) }
+                    chain.proceed()
+                }
             }.onFailure {
                 hookedCallbacks.remove(callback)
                 logger("虚拟定位回调 Hook 安装失败: ${callback.toGenericString()}", it)
@@ -201,12 +208,9 @@ private object FakeLocationProcessHooker {
     private fun hookGetter(context: Context, method: Method, value: () -> Double) {
         if (!hookedGetters.add(method)) return
         runCatching {
-            HookRegistry.get().hook(method, object : XC_MethodHook() {
-                override fun beforeHookedMethod(param: MethodHookParam) {
-                    if (!FakeLocationFeature.isEnabled(context)) return
-                    param.result = value()
-                }
-            })
+            HookRegistry.get().intercept(method, "fake_location.getter") { chain ->
+                if (FakeLocationFeature.isEnabled(context)) value() else chain.proceed()
+            }
         }.onFailure {
             hookedGetters.remove(method)
             throw it

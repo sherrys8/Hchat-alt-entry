@@ -3,7 +3,6 @@ package h.Hchat.hooks.items.membertitle
 import android.text.SpannableStringBuilder
 import android.view.View
 import android.widget.TextView
-import de.robv.android.xposed.XC_MethodHook
 import h.Hchat.dexkit.DexMethodCache
 import h.Hchat.hooks.api.contact.WeChatChatroomApi
 import h.Hchat.hooks.api.core.WeChatApis
@@ -61,11 +60,12 @@ class MemberTitleRenderer(
         if (usernameBindInstalled) return true
         val method = locateUsernameBindMethod() ?: return false
         return try {
-            HookRegistry.get().hook(method, object : XC_MethodHook() {
-                override fun afterHookedMethod(param: MethodHookParam) {
-                    handleUsernameBind(param)
-                }
-            })
+            HookRegistry.get().intercept(method, "member_title.username_bind") { chain ->
+                val result = chain.proceed()
+                runCatching { handleUsernameBind(chain) }
+                    .onFailure { logger("群成员头衔绑定失败", it) }
+                result
+            }
             usernameBindInstalled = true
             true
         } catch (e: Throwable) {
@@ -74,11 +74,11 @@ class MemberTitleRenderer(
         }
     }
 
-    private fun handleUsernameBind(param: XC_MethodHook.MethodHookParam) {
+    private fun handleUsernameBind(chain: io.github.libxposed.api.XposedInterface.Chain) {
         if (!store.isEnabled()) return
         val roomId = currentRoomId()
         if (!isRoom(roomId)) return
-        val args = param.args ?: return
+        val args = chain.args
         val holder = args.firstOrNull() ?: return
         val tv = findUserTextView(holder) ?: return
         var msg: Any? = null

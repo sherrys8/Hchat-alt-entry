@@ -1,15 +1,14 @@
 package h.Hchat.hooks.items.statuslimit
 
 import android.content.Context
-import de.robv.android.xposed.XC_MethodHook
-import h.Hchat.hooks.core.BaseFeature
+import h.Hchat.hooks.core.LiveHookFeature
 import h.Hchat.hooks.core.FeatureContext
 import h.Hchat.hooks.core.HookRegistry
 import h.Hchat.preferences.HchatStorage
 import h.Hchat.utils.HLog
 import h.Hchat.utils.KavaReflector
 
-class StatusTextLimitFeature : BaseFeature() {
+class StatusTextLimitFeature : LiveHookFeature(StatusTextLimitSettings.PREFS_NAME, StatusTextLimitSettings.KEY_ENABLE) {
     override fun featureId(): String = ID
 
     override fun name(): String = "解除状态词长度限制"
@@ -18,9 +17,10 @@ class StatusTextLimitFeature : BaseFeature() {
         registerSettingsProvider(StatusTextLimitSettingsProvider())
     }
 
-    override fun onFeatureInstall(context: FeatureContext) {
+    override fun enabled(context: FeatureContext) = isEnabled(context.hostContext())
+
+    override fun installHooks(context: FeatureContext) =
         install(context.hostContext(), context.hostClassLoader())
-    }
 
     companion object {
         const val ID = "status_text_limit"
@@ -28,9 +28,6 @@ class StatusTextLimitFeature : BaseFeature() {
         private const val STATUS_ACTIVITY = "com.tencent.mm.plugin.textstatus.ui.TextStatusDoWhatActivityV2"
         private const val WECHAT_DEFAULT_LIMIT = 10
         private const val HCHAT_LIMIT = 2000
-
-        @Volatile
-        private var installed = false
 
         @JvmStatic
         fun isEnabled(context: Context?): Boolean {
@@ -40,31 +37,29 @@ class StatusTextLimitFeature : BaseFeature() {
         }
 
         @JvmStatic
-        fun install(context: Context?, classLoader: ClassLoader?) {
-            if (context == null || classLoader == null || installed) return
+        fun install(context: Context?, classLoader: ClassLoader?): Boolean {
+            if (context == null || classLoader == null) return false
             synchronized(this) {
-                if (installed) return
                 val activityClass = KavaReflector.loadClass(STATUS_ACTIVITY, classLoader)
                 if (activityClass == null) {
                     HLog.e("$TAG 未找到状态词编辑页类")
-                    installed = true
-                    return
+                    return false
                 }
                 val constructors = KavaReflector.declaredConstructors(activityClass)
                 if (constructors.isEmpty()) {
                     HLog.e("$TAG 未找到状态词编辑页构造方法")
-                    installed = true
-                    return
+                    return false
                 }
                 constructors.forEach { constructor ->
-                    HookRegistry.get().hook(constructor, object : XC_MethodHook() {
-                        override fun afterHookedMethod(param: MethodHookParam) {
-                            if (!isEnabled(context)) return
-                            expandLimit(param.thisObject)
-                        }
-                    })
+                    HookRegistry.get().intercept(constructor, ID) { chain ->
+                        val result = chain.proceed()
+                        runCatching {
+                            if (isEnabled(context)) expandLimit(chain.thisObject)
+                        }.onFailure { HLog.e("状态词长度后置回调失败", it) }
+                        result
+                    }
                 }
-                installed = true
+                return true
             }
         }
 

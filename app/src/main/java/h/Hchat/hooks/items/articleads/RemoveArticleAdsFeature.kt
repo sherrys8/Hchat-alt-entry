@@ -3,7 +3,6 @@ package h.Hchat.hooks.items.articleads
 import android.content.SharedPreferences
 import android.view.View
 import android.webkit.ValueCallback
-import de.robv.android.xposed.XC_MethodHook
 import h.Hchat.hooks.core.BaseFeature
 import h.Hchat.hooks.core.FeatureContext
 import h.Hchat.hooks.core.HookRegistry
@@ -137,35 +136,54 @@ class RemoveArticleAdsFeature : BaseFeature() {
                 val webField = KavaReflector.findDeclaredField(activity, "f")
                     ?: error("网页字段不存在")
                 check(webField.type == mmWeb && evaluate.returnType == Void.TYPE && getUrl.returnType == String::class.java)
-                HookRegistry.get().hook(finish, object : XC_MethodHook() {
-                    override fun afterHookedMethod(param: MethodHookParam) {
-                        if (param.hasThrowable() || destroyed) return
-                        val view = param.args?.getOrNull(0) as? View ?: return
-                        if (!mmWeb.isInstance(view)) return
-                        val url = param.args?.getOrNull(1) as? String ?: return
-                        rememberPage(view, url)
-                    }
-                })
-                for (name in listOf("onResume", "onPause", "onDestroy")) {
-                    val method = KavaReflector.findDeclaredMethod(activity, name) ?: continue
-                    HookRegistry.get().hook(method, object : XC_MethodHook() {
-                        override fun beforeHookedMethod(param: MethodHookParam) {
-                            if (name != "onPause" || destroyed) return
-                            val view = KavaReflector.readField(webField, param.thisObject) as? View ?: return
-                            // 切到后台只停扫描、保留已隐藏结果，避免返回时广告重新闪一下。
-                            val state = currentPage(view) ?: return
-                            if (state.applied) dispatch(view, state, enabled(), true)
-                        }
-                        override fun afterHookedMethod(param: MethodHookParam) {
-                            if (destroyed) return
-                            val view = KavaReflector.readField(webField, param.thisObject) as? View ?: return
-                            if (name == "onDestroy") {
-                                synchronized(pages) { pages.remove(view) }
-                            } else if (name == "onResume") {
-                                currentUrl(view)?.let { rememberPage(view, it) }
+                HookRegistry.get().intercept(finish, "remove_article_ads.page_finish") { chain ->
+                    val result = chain.proceed()
+                    if (!destroyed) {
+                        runCatching {
+                            val view = chain.args.getOrNull(0) as? View
+                            val url = chain.args.getOrNull(1) as? String
+                            if (view != null && mmWeb.isInstance(view) && url != null) {
+                                rememberPage(view, url)
                             }
                         }
-                    })
+                    }
+                    result
+                }
+                for (name in listOf("onResume", "onPause", "onDestroy")) {
+                    val method = KavaReflector.findDeclaredMethod(activity, name) ?: continue
+                    HookRegistry.get().intercept(method, "remove_article_ads.webview_$name") { chain ->
+                        if (name == "onPause" && !destroyed) {
+                            runCatching {
+                                val view = KavaReflector.readField(webField, chain.thisObject) as? View
+                                val state = view?.let(::currentPage)
+                                // 切到后台只停扫描、保留已隐藏结果，避免返回时广告重新闪一下。
+                                if (view != null && state != null && state.applied) {
+                                    dispatch(view, state, enabled(), true)
+                                }
+                            }
+                        }
+                        if (name == "onDestroy") {
+                            try {
+                                chain.proceed()
+                            } finally {
+                                if (!destroyed) {
+                                    runCatching {
+                                        val view = KavaReflector.readField(webField, chain.thisObject) as? View
+                                        if (view != null) synchronized(pages) { pages.remove(view) }
+                                    }
+                                }
+                            }
+                        } else {
+                            val result = chain.proceed()
+                            if (name == "onResume" && !destroyed) {
+                                runCatching {
+                                    val view = KavaReflector.readField(webField, chain.thisObject) as? View
+                                    if (view != null) currentUrl(view)?.let { rememberPage(view, it) }
+                                }
+                            }
+                            result
+                        }
+                    }
                 }
                 prefs.registerOnSharedPreferenceChangeListener(listener)
                 mounted = true

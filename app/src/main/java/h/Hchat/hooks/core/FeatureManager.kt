@@ -1,6 +1,7 @@
 package h.Hchat.hooks.core
 
 import h.Hchat.event.Events
+import h.Hchat.hooks.items.conversationgroup.ConversationGroupHomeProjection
 import h.Hchat.utils.HLog
 import java.util.Collections
 
@@ -23,11 +24,13 @@ class FeatureManager {
     fun installedFeatures(): List<Feature> = Collections.unmodifiableList(installedFeatures)
 
     fun installAll(context: FeatureContext) {
+        val registry = HookRegistry.get()
         val initializedFeatures = ArrayList<Feature>()
         for (feature in features) {
             val displayName = safeName(feature)
+            val id = feature.featureId()
             try {
-                feature.onInit(context)
+                registry.withOwner(id) { feature.onInit(context) }
                 initializedFeatures.add(feature)
             } catch (e: Throwable) {
                 HLog.e("$TAG onInit 失败: $displayName, error=$e", e)
@@ -36,6 +39,7 @@ class FeatureManager {
 
         for (feature in initializedFeatures) {
             val displayName = safeName(feature)
+            val id = feature.featureId()
             try {
                 if (!feature.isEnabled(context)) {
                     continue
@@ -45,7 +49,7 @@ class FeatureManager {
             }
 
             try {
-                feature.install(context)
+                registry.withOwner(id) { feature.install(context) }
                 installedFeatures.add(feature)
                 try {
                     context.eventBus().post(Events.FeatureInstalled(displayName))
@@ -73,6 +77,15 @@ class FeatureManager {
         DexInstallScheduler.cancelAll()
         // 先使旧安装租约失效，不等待后台定位，也不允许销毁后重新挂钩。
         HookRegistry.get().unhookAll()
+        destroyFeaturesOnly(context)
+    }
+
+    fun destroyForHotReload(context: FeatureContext) {
+        DexInstallScheduler.cancelAll()
+        destroyFeaturesOnly(context)
+    }
+
+    private fun destroyFeaturesOnly(context: FeatureContext) {
         for (i in installedFeatures.size - 1 downTo 0) {
             val feature = installedFeatures[i]
             try {
@@ -82,6 +95,8 @@ class FeatureManager {
             }
         }
         installedFeatures.clear()
+        // 首页投影由聊天分组与标签栏共享，只在全量卸载后复位。
+        ConversationGroupHomeProjection.resetAfterUnhookAll()
     }
 
     private fun safeName(feature: Feature): String {

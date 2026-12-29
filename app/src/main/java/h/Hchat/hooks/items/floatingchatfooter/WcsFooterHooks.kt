@@ -6,7 +6,8 @@ import android.content.ContextWrapper
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
-import de.robv.android.xposed.XC_MethodHook
+import h.Hchat.hooks.core.MethodHook
+import io.github.libxposed.api.XposedInterface.HookHandle
 import h.Hchat.hooks.core.FeatureContext
 import h.Hchat.hooks.core.HookRegistry
 import h.Hchat.utils.KavaReflector
@@ -68,7 +69,7 @@ internal object WcsFooterHooks {
     @Volatile
     private var configPanelMethod: Method? = null
 
-    private val attachedUnhooks = ArrayList<XC_MethodHook.Unhook>()
+    private val attachedUnhooks = ArrayList<HookHandle>()
     private val worker = Executors.newSingleThreadExecutor { r ->
         Thread(r, "HchatWcsFooterHooks").apply { isDaemon = true }
     }
@@ -144,7 +145,7 @@ internal object WcsFooterHooks {
             return
         }
 
-        val newUnhooks = ArrayList<XC_MethodHook.Unhook>()
+        val newUnhooks = ArrayList<HookHandle>()
 
         // switchPanel(int state, boolean, int) — 面板状态机
         val switchPanel = findMethod(
@@ -174,7 +175,7 @@ internal object WcsFooterHooks {
             newUnhooks.add(
                 HookRegistry.get().hook(
                     switchPanel,
-                    object : XC_MethodHook() {
+                    object : MethodHook() {
                         override fun beforeHookedMethod(param: MethodHookParam) {
                             val footer = param.thisObject as? View ?: return
                             val state = param.args.getOrNull(0) as? Int ?: return
@@ -192,7 +193,7 @@ internal object WcsFooterHooks {
             newUnhooks.add(
                 HookRegistry.get().hook(
                     configPanel,
-                    object : XC_MethodHook() {
+                    object : MethodHook() {
                         override fun beforeHookedMethod(param: MethodHookParam) {
                             val footer = param.thisObject as? View ?: return
                             val state = param.args.getOrNull(0) as? Int ?: return
@@ -220,7 +221,7 @@ internal object WcsFooterHooks {
             newUnhooks.add(
                 HookRegistry.get().hook(
                     refreshBottomHeight,
-                    object : XC_MethodHook() {
+                    object : MethodHook() {
                         override fun afterHookedMethod(param: MethodHookParam) {
                             val footer = param.thisObject as? View ?: return
                             controllerFor(footer)?.onWcsRefreshBottomHeight()
@@ -249,7 +250,7 @@ internal object WcsFooterHooks {
             newUnhooks.add(
                 HookRegistry.get().hook(
                     scrollContentTo,
-                    object : XC_MethodHook() {
+                    object : MethodHook() {
                         override fun beforeHookedMethod(param: MethodHookParam) {
                             val scroll = param.thisObject as? View ?: return
                             val y = param.args.getOrNull(0) as? Int ?: return
@@ -275,7 +276,7 @@ internal object WcsFooterHooks {
             newUnhooks.add(
                 HookRegistry.get().hook(
                     enterKeyboard,
-                    object : XC_MethodHook() {
+                    object : MethodHook() {
                         override fun beforeHookedMethod(param: MethodHookParam) {
                             val footer = param.thisObject as? View ?: return
                             if (controllerFor(footer)?.handleWcsEnterKeyboardState() == true) {
@@ -299,7 +300,7 @@ internal object WcsFooterHooks {
             newUnhooks.add(
                 HookRegistry.get().hook(
                     fullScreenEditHeight,
-                    object : XC_MethodHook() {
+                    object : MethodHook() {
                         override fun beforeHookedMethod(param: MethodHookParam) {
                             val owner = param.thisObject ?: return
                             val footer = findOwnerFooter(owner, footerClass) ?: return
@@ -326,7 +327,7 @@ internal object WcsFooterHooks {
             newUnhooks.add(
                 HookRegistry.get().hook(
                     determineExtent,
-                    object : XC_MethodHook() {
+                    object : MethodHook() {
                         override fun beforeHookedMethod(param: MethodHookParam) {
                             if (!hasPanelAboveActive()) return
                             param.args[0] = 0
@@ -346,7 +347,7 @@ internal object WcsFooterHooks {
             newUnhooks.add(
                 HookRegistry.get().hook(
                     setPortHeight,
-                    object : XC_MethodHook() {
+                    object : MethodHook() {
                         override fun beforeHookedMethod(param: MethodHookParam) {
                             if (resizingAppPanel) return
                             val px = param.args.getOrNull(0) as? Int ?: return
@@ -364,7 +365,7 @@ internal object WcsFooterHooks {
             newUnhooks.add(
                 HookRegistry.get().hook(
                     getYFromBottom,
-                    object : XC_MethodHook() {
+                    object : MethodHook() {
                         override fun afterHookedMethod(param: MethodHookParam) {
                             val footer = param.thisObject as? View ?: return
                             val controller = controllerFor(footer) ?: return

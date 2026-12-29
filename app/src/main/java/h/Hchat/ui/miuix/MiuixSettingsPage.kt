@@ -514,8 +514,9 @@ import h.Hchat.ui.FeatureSettingsProvider
 import h.Hchat.ui.UIRegistry
 import h.Hchat.utils.KavaReflector
 import h.Hchat.utils.KeywordReplacementRule
-import de.robv.android.xposed.XC_MethodHook
-import de.robv.android.xposed.XposedBridge
+import h.Hchat.hooks.core.MethodHook
+import h.Hchat.hooks.core.HookRegistry
+import io.github.libxposed.api.XposedInterface.HookHandle
 import org.json.JSONArray
 import org.json.JSONObject
 import top.yukonga.miuix.kmp.basic.BreadcrumbBar
@@ -1092,7 +1093,7 @@ object MiuixSettingsPage {
         val configVersion = mutableStateOf(0)
         val settingsBackHandlers = SettingsBackHandlerRegistry()
         lateinit var page: FrameLayout
-        val activityBackHooks = ArrayList<XC_MethodHook.Unhook>()
+        val activityBackHooks = ArrayList<HookHandle>()
         var consumingBack = false
         var closed = false
         var agentExitHandler: (() -> Unit)? = null
@@ -1146,7 +1147,7 @@ object MiuixSettingsPage {
         if (floatingAgent) hostTag.collapseAgent = { closePage() }
         fun installActivityBackHooks() {
             if (activityBackHooks.isNotEmpty()) return
-            val keyHook = object : XC_MethodHook() {
+            val keyHook = object : MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     val event = param.args.firstOrNull { it is KeyEvent } as? KeyEvent ?: return
                     if (event.keyCode != KeyEvent.KEYCODE_BACK || page.parent == null) return
@@ -1156,7 +1157,7 @@ object MiuixSettingsPage {
                     param.result = true
                 }
             }
-            val pressedHook = object : XC_MethodHook() {
+            val pressedHook = object : MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     if (page.parent == null) return
                     handleBack()
@@ -1165,19 +1166,19 @@ object MiuixSettingsPage {
             }
             listOf(Activity::class.java, activity.javaClass).forEach { clazz ->
                 try {
-                    activityBackHooks.addAll(XposedBridge.hookAllMethods(clazz, "dispatchKeyEvent", keyHook))
+                    activityBackHooks.addAll(HookRegistry.get().hookAllMethods(clazz, "dispatchKeyEvent", keyHook))
                 } catch (_: Throwable) {
                 }
                 try {
-                    activityBackHooks.addAll(XposedBridge.hookAllMethods(clazz, "onKeyDown", keyHook))
+                    activityBackHooks.addAll(HookRegistry.get().hookAllMethods(clazz, "onKeyDown", keyHook))
                 } catch (_: Throwable) {
                 }
                 try {
-                    activityBackHooks.addAll(XposedBridge.hookAllMethods(clazz, "onKeyUp", keyHook))
+                    activityBackHooks.addAll(HookRegistry.get().hookAllMethods(clazz, "onKeyUp", keyHook))
                 } catch (_: Throwable) {
                 }
                 try {
-                    activityBackHooks.addAll(XposedBridge.hookAllMethods(clazz, "onBackPressed", pressedHook))
+                    activityBackHooks.addAll(HookRegistry.get().hookAllMethods(clazz, "onBackPressed", pressedHook))
                 } catch (_: Throwable) {
                 }
             }
@@ -1467,7 +1468,7 @@ internal object NativeFakeLocationPickerBridge {
     private fun hookActivityResult(clazz: Class<*>) {
         if (hookedClasses.contains(clazz)) return
         runCatching {
-            XposedBridge.hookAllMethods(clazz, "onActivityResult", object : XC_MethodHook() {
+            HookRegistry.get().hookAllMethods(clazz, "onActivityResult", object : MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val requestCode = param.args.getOrNull(0) as? Int ?: return
                     if (requestCode != FAKE_LOCATION_WECHAT_PICKER_REQUEST_CODE) return
@@ -1583,7 +1584,7 @@ internal object RingtonePickerBridge {
     private fun hookActivityResult(clazz: Class<*>) {
         if (hookedClasses.contains(clazz)) return
         try {
-            XposedBridge.hookAllMethods(clazz, "onActivityResult", object : XC_MethodHook() {
+            HookRegistry.get().hookAllMethods(clazz, "onActivityResult", object : MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val requestCode = param.args.getOrNull(0) as? Int ?: return
                     if (requestCode != RINGTONE_SYSTEM_REQUEST_CODE && requestCode != RINGTONE_FILE_REQUEST_CODE) return
@@ -1690,7 +1691,7 @@ internal object ScriptPluginAgentAttachmentPickerBridge {
     private fun hookActivityResult(clazz: Class<*>) {
         if (hookedClasses.contains(clazz)) return
         try {
-            XposedBridge.hookAllMethods(clazz, "onActivityResult", object : XC_MethodHook() {
+            HookRegistry.get().hookAllMethods(clazz, "onActivityResult", object : MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val requestCode = param.args.getOrNull(0) as? Int ?: return
                     if (requestCode != SCRIPT_AGENT_ATTACHMENT_REQUEST_CODE) return
@@ -1855,7 +1856,7 @@ internal object PluginMarketExtraFilePickerBridge {
     private fun hookActivityResult(clazz: Class<*>) {
         if (!hookedClasses.add(clazz)) return
         runCatching {
-            XposedBridge.hookAllMethods(clazz, "onActivityResult", object : XC_MethodHook() {
+            HookRegistry.get().hookAllMethods(clazz, "onActivityResult", object : MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val requestCode = param.args.getOrNull(0) as? Int ?: return
                     if (requestCode != PLUGIN_MARKET_EXTRA_FILE_REQUEST_CODE) return
@@ -1992,7 +1993,7 @@ internal object RedPacketReplyFilePickerBridge {
     private fun hookActivityResult(clazz: Class<*>) {
         if (hookedClasses.contains(clazz)) return
         try {
-            XposedBridge.hookAllMethods(clazz, "onActivityResult", object : XC_MethodHook() {
+            HookRegistry.get().hookAllMethods(clazz, "onActivityResult", object : MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val requestCode = param.args.getOrNull(0) as? Int ?: return
                     if (requestCode != REDPACKET_REPLY_FILE_REQUEST_CODE) return
@@ -2105,7 +2106,7 @@ internal object AutoReplyFilePickerBridge {
     private fun hookActivityResult(clazz: Class<*>) {
         if (hookedClasses.contains(clazz)) return
         try {
-            XposedBridge.hookAllMethods(clazz, "onActivityResult", object : XC_MethodHook() {
+            HookRegistry.get().hookAllMethods(clazz, "onActivityResult", object : MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val requestCode = param.args.getOrNull(0) as? Int ?: return
                     if (requestCode != AUTO_REPLY_FILE_REQUEST_CODE) return
@@ -2218,7 +2219,7 @@ internal object ScheduledTaskFilePickerBridge {
     private fun hookActivityResult(clazz: Class<*>) {
         if (hookedClasses.contains(clazz)) return
         try {
-            XposedBridge.hookAllMethods(clazz, "onActivityResult", object : XC_MethodHook() {
+            HookRegistry.get().hookAllMethods(clazz, "onActivityResult", object : MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val requestCode = param.args.getOrNull(0) as? Int ?: return
                     if (requestCode != SCHEDULED_TASK_FILE_REQUEST_CODE) return
@@ -2354,7 +2355,7 @@ internal object AudioTransformDocumentBridge {
     private fun hookActivityResult(clazz: Class<*>) {
         if (hookedClasses.contains(clazz)) return
         try {
-            XposedBridge.hookAllMethods(clazz, "onActivityResult", object : XC_MethodHook() {
+            HookRegistry.get().hookAllMethods(clazz, "onActivityResult", object : MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val requestCode = param.args.getOrNull(0) as? Int ?: return
                     if (requestCode != AUDIO_TRANSFORM_INPUT_REQUEST_CODE &&
@@ -2500,7 +2501,7 @@ internal object ScriptPluginDocumentBridge {
     private fun hookActivityResult(clazz: Class<*>) {
         if (hookedClasses.contains(clazz)) return
         try {
-            XposedBridge.hookAllMethods(clazz, "onActivityResult", object : XC_MethodHook() {
+            HookRegistry.get().hookAllMethods(clazz, "onActivityResult", object : MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val requestCode = param.args.getOrNull(0) as? Int ?: return
                     if (requestCode != SCRIPT_PLUGIN_EXPORT_REQUEST_CODE &&
@@ -2600,7 +2601,7 @@ internal object ConfigImportExportBridge {
     private fun hookActivityResult(clazz: Class<*>) {
         if (hookedClasses.contains(clazz)) return
         try {
-            XposedBridge.hookAllMethods(clazz, "onActivityResult", object : XC_MethodHook() {
+            HookRegistry.get().hookAllMethods(clazz, "onActivityResult", object : MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val requestCode = param.args.getOrNull(0) as? Int ?: return
                     if (requestCode != CONFIG_EXPORT_REQUEST_CODE && requestCode != CONFIG_IMPORT_REQUEST_CODE) return
