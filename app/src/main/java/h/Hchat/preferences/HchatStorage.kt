@@ -11,6 +11,7 @@ import h.Hchat.utils.HLog
 import io.fastkv.FastKV
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArraySet
 
 /**
  * 配置存储统一入口。
@@ -55,15 +56,18 @@ object HchatStorage {
             values
         }
         for (prefs in entries) {
-            when (prefs) {
-                is MMKV -> runCatching { prefs.close() }
+            when (val raw = rawPrefs(prefs)) {
+                is MMKV -> runCatching { raw.close() }
                     .onFailure { HLog.e("$TAG 热重载关闭 MMKV 失败: ${it.message}", it) }
-                is FastKV -> runCatching { prefs.close() }
+                is FastKV -> runCatching { raw.close() }
                     .onFailure { HLog.e("$TAG 热重载关闭 FastKV 失败: ${it.message}", it) }
             }
         }
         return true
     }
+
+    private fun rawPrefs(prefs: SharedPreferences): Any =
+        if (prefs is ListenablePrefs) prefs.delegate else prefs
 
     @JvmStatic
     fun preferences(context: Context, name: String): SharedPreferences {
@@ -104,6 +108,101 @@ object HchatStorage {
         override fun edit(): SharedPreferences.Editor = noopEditor
         override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) {}
         override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) {}
+    }
+
+    /**
+     * MMKV / FastKV 的 SharedPreferences 实现都不支持变更监听（MMKV 会直接抛
+     * UnsupportedOperationException("Intentionally Not implement in MMKV")），
+     * 而许多功能在安装时注册监听来热应用配置。这里用一层薄包装维护本地监听器，
+     * 并在 commit()/apply() 后按变更的键回调。
+     */
+    private class ListenablePrefs(val delegate: SharedPreferences) : SharedPreferences {
+        private val listeners = CopyOnWriteArraySet<SharedPreferences.OnSharedPreferenceChangeListener>()
+
+        override fun getAll(): MutableMap<String, *> = delegate.all
+        override fun getString(key: String?, defValue: String?): String? = delegate.getString(key, defValue)
+        override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? =
+            delegate.getStringSet(key, defValues)
+
+        override fun getInt(key: String?, defValue: Int): Int = delegate.getInt(key, defValue)
+        override fun getLong(key: String?, defValue: Long): Long = delegate.getLong(key, defValue)
+        override fun getFloat(key: String?, defValue: Float): Float = delegate.getFloat(key, defValue)
+        override fun getBoolean(key: String?, defValue: Boolean): Boolean = delegate.getBoolean(key, defValue)
+        override fun contains(key: String?): Boolean = delegate.contains(key)
+        override fun edit(): SharedPreferences.Editor = ListenableEditor(delegate.edit())
+
+        override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) {
+            if (listener != null) listeners.add(listener)
+        }
+
+        override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) {
+            if (listener != null) listeners.remove(listener)
+        }
+
+        private inner class ListenableEditor(private val editor: SharedPreferences.Editor) : SharedPreferences.Editor {
+            private val changedKeys = LinkedHashSet<String?>()
+
+            private fun record(key: String?, op: () -> Unit): SharedPreferences.Editor {
+                synchronized(changedKeys) { changedKeys.add(key) }
+                op()
+                return this
+            }
+
+            override fun putString(key: String?, value: String?): SharedPreferences.Editor =
+                record(key) { editor.putString(key, value) }
+
+            override fun putStringSet(key: String?, values: MutableSet<String>?): SharedPreferences.Editor =
+                record(key) { editor.putStringSet(key, values) }
+
+            override fun putInt(key: String?, value: Int): SharedPreferences.Editor =
+                record(key) { editor.putInt(key, value) }
+
+            override fun putLong(key: String?, value: Long): SharedPreferences.Editor =
+                record(key) { editor.putLong(key, value) }
+
+            override fun putFloat(key: String?, value: Float): SharedPreferences.Editor =
+                record(key) { editor.putFloat(key, value) }
+
+            override fun putBoolean(key: String?, value: Boolean): SharedPreferences.Editor =
+                record(key) { editor.putBoolean(key, value) }
+
+            override fun remove(key: String?): SharedPreferences.Editor =
+                record(key) { editor.remove(key) }
+
+            override fun clear(): SharedPreferences.Editor {
+                runCatching {
+                    val oldKeys = delegate.all.keys
+                    synchronized(changedKeys) { changedKeys.addAll(oldKeys) }
+                }
+                editor.clear()
+                return this
+            }
+
+            override fun commit(): Boolean {
+                val ok = editor.commit()
+                if (ok) notifyChanged()
+                return ok
+            }
+
+            override fun apply() {
+                editor.apply()
+                notifyChanged()
+            }
+
+            private fun notifyChanged() {
+                val keys = synchronized(changedKeys) {
+                    if (changedKeys.isEmpty()) return
+                    val copy = changedKeys.toList()
+                    changedKeys.clear()
+                    copy
+                }
+                for (listener in listeners) {
+                    for (key in keys) {
+                        runCatching { listener.onSharedPreferenceChanged(this@ListenablePrefs, key) }
+                    }
+                }
+            }
+        }
     }
 
     @JvmStatic
@@ -152,11 +251,11 @@ object HchatStorage {
             val mmkv = runCatching { MMKV.mmkvWithID(name, MMKV.MULTI_PROCESS_MODE) }.getOrNull()
             if (mmkv != null) {
                 migrateLegacyIfNeeded(context, name, mmkv)
-                return mmkv
+                return ListenablePrefs(mmkv)
             }
             HLog.e("$TAG 打开 MMKV 失败，临时回退 FastKV: $name")
         }
-        return FastKV.Builder(storageDir(context).absolutePath, name).build()
+        return ListenablePrefs(FastKV.Builder(storageDir(context).absolutePath, name).build())
     }
 
     private fun ensureBackend(context: Context): Backend {
