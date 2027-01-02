@@ -378,8 +378,9 @@ public class ModuleEntry extends XposedModule {
             nativeLibraryLoader.loadDexKit(hostContext, getClass().getClassLoader());
             nativeLibraryLoader.loadSilkCodec(hostContext, getClass().getClassLoader());
 
-            // 2. 创建模块自身 Context
+            // 2. 创建模块自身 Context，并把旧版 FastKV 配置迁移到 MMKV
             Context moduleContext = createModuleContext(hostContext);
+            HchatStorage.migrateLegacyFastKv(hostContext);
             ConfigStore configStore = new ConfigStore(hostContext);
 
             ModuleResourceMenuFallback.INSTANCE.install(hostClassLoader);

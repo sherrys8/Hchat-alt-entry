@@ -7481,6 +7481,10 @@ internal fun ThanksCard(context: Context) {
             openExternalLink(context, "https://github.com/LuckyPray/DexKit")
         })
         InsetDivider()
+        InfoRow(label = "MMKV", value = "Tencent", onClick = {
+            openExternalLink(context, "https://github.com/Tencent/MMKV")
+        })
+        InsetDivider()
         InfoRow(label = "FastKV", value = "BillyWei01", onClick = {
             openExternalLink(context, "https://github.com/BillyWei01/FastKV")
         })

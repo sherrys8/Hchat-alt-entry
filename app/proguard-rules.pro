@@ -4,6 +4,10 @@
 # Miuix Nav/Compose resolves this composition local from library bytecode.
 -keep class androidx.lifecycle.viewmodel.compose.** { *; }
 
+# MMKV：native 方法、回调静态方法由 JNI 按名字绑定，整包保留
+-keep class com.tencent.mmkv.** { *; }
+-keep class h.Hchat.preferences.HchatStorage$* { *; }
+
 # BeanShell 用户脚本引擎
 -keep class bsh.** { *; }
 -keepattributes InnerClasses,EnclosingMethod

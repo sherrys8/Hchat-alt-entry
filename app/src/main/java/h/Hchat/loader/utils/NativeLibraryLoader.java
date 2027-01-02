@@ -30,6 +30,7 @@ public class NativeLibraryLoader {
     private static final String CRASH_GUARD_SO = "libhchat_crash.so";
     private static final String CRASH_GUARD_LIB = "hchat_crash";
     private static final String TERMUX_SO = "libtermux.so";
+    private static final String MMKV_SO = "libmmkv.so";
     private static final String TERMUX_LIB_PATH_PROPERTY = "hchat.termux.lib.path";
     private static volatile String moduleApkPath;
 
@@ -51,6 +52,22 @@ public class NativeLibraryLoader {
 
     public boolean loadCrashGuard(Context ctx, ClassLoader moduleClassLoader) {
         return loadLibrary(ctx, moduleClassLoader, CRASH_GUARD_SO, CRASH_GUARD_LIB, true);
+    }
+
+    /**
+     * MMKV.LibLoader 回调入口。热重载后新类加载器加载 libmmkv.so 时，
+     * 由既有提取/重试逻辑生成带加载器标记的副本，避免 "already opened by ClassLoader"。
+     */
+    public static void loadMmkvLibrary(Context ctx, ClassLoader moduleClassLoader, String libName) {
+        if ("c++_shared".equals(libName)) {
+            System.loadLibrary(libName);
+            return;
+        }
+        if ("mmkv".equals(libName)) {
+            new NativeLibraryLoader().loadLibrary(ctx, moduleClassLoader, MMKV_SO, "mmkv", false);
+            return;
+        }
+        System.loadLibrary(libName);
     }
 
     public boolean loadTermux(Context ctx) {
@@ -171,7 +188,8 @@ public class NativeLibraryLoader {
                             return true;
                         } catch (UnsatisfiedLinkError firstLoadError) {
                             String msg = firstLoadError.getMessage();
-                            if (msg != null && msg.contains("already opened by ClassLoader")) {
+                            if (msg != null && (msg.contains("already opened by ClassLoader")
+                                    || msg.contains("already loaded in another classloader"))) {
                                 String loaderTag = Integer.toHexString(
                                         System.identityHashCode(moduleClassLoader != null ? moduleClassLoader : NativeLibraryLoader.class.getClassLoader()));
                                 String reloadName = versionedLibraryName(soName, entry.getCrc(), loaderTag);

@@ -101,6 +101,9 @@ dependencies {
     testImplementation("io.github.libxposed:api:102.0.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.17")
+    // 配置存储主后端：腾讯 MMKV（与 WCS 一致，多进程安全、增量写 + CRC）
+    implementation("com.tencent:mmkv:2.4.2")
+    // 仅用于把旧版 FastKV 配置一次性迁移到 MMKV
     implementation("io.github.billywei01:fastkv:3.0.1")
     implementation(files("libs/dexkit-2.2.0-76551eb-idle.aar"))
     implementation("com.google.flatbuffers:flatbuffers-java:23.5.26")
